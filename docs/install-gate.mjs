@@ -39,12 +39,16 @@ function chainsTo(hooksPath) {
   }
 }
 
+const norm = (t) => t.replace(/\r\n/g, "\n");
+
 function status() {
   const hp = currentHooksPath();
   console.log("gate global:");
   console.log(`  core.hooksPath (global): ${hp || "(não setado)"}`);
   console.log(`  destino do hook:         ${DEST}`);
   console.log(`  instalado:               ${FILES.every((f) => existsSync(join(DEST, f))) ? "sim" : "não"}`);
+  const velhos = FILES.filter((x) => existsSync(join(DEST, x)) && norm(readFileSync(join(DEST, x), "utf8")) !== norm(readFileSync(join(SRC, x), "utf8")));
+  if (velhos.length) console.log(`  ⚠ cópia instalada difere do repo em: ${velhos.join(", ")} — rode: node docs/install-gate.mjs`);
   if (hp && hp !== DEST) console.log("  ⚠ core.hooksPath aponta para outro lugar — veja as instruções abaixo.");
 }
 
