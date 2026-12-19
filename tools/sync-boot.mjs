@@ -111,6 +111,42 @@ if (existsSync(MOTOR)) {
   }
 }
 
+/**
+ * O pin de integridade (`sync.pin.json`) enviado com cada plugin que baixa o motor: o boot só executa um
+ * sync.mjs cujo sha256 bate com ele. Hash sobre o texto com LF, que é o que o repositório e o
+ * raw.githubusercontent servem; o BOM, se houver, entra no hash porque o boot hasheia os bytes como vieram.
+ */
+const PIN_FILE = "sync.pin.json";
+const hashPin = (s) => createHash("sha256").update(s.replace(/\r\n/g, "\n"), "utf8").digest("hex");
+const usaPin = (nome) =>
+  nome === "canvas-sync" ||
+  (existsSync(join(PLUGINS, nome, "boot.mjs")) && !PROPRIOS[nome] && hash(readFileSync(join(PLUGINS, nome, "boot.mjs"), "utf8")) === canonHash) ||
+  (Boolean(PROPRIOS[nome]) && existsSync(join(PLUGINS, nome, PIN_FILE)));
+
+if (existsSync(MOTOR)) {
+  const motorTexto = readFileSync(MOTOR, "utf8");
+  const sha256 = hashPin(motorTexto);
+  const versao = /CANVAS_SYNC_VERSION\s*=\s*["']([^"']+)["']/.exec(motorTexto)?.[1] ?? null;
+  const esperado = { file: "sync.mjs", sha256, ...(versao ? { version: versao } : {}) };
+  console.log(`\n== pin de integridade do motor: sha256 ${sha256.slice(0, 12)} ==\n`);
+  for (const nome of readdirSync(PLUGINS, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
+    if (!usaPin(nome)) { continue; }
+    const alvo = join(PLUGINS, nome, PIN_FILE);
+    let atual = null;
+    try { atual = JSON.parse(readFileSync(alvo, "utf8")); } catch { /* ausente ou ilegível */ }
+    if (atual?.sha256 === sha256 && atual?.version === esperado.version) {
+      console.log(`  OK   ${nome.padEnd(18)} pin em sincronia`);
+    } else if (fix) {
+      writeFileSync(alvo, JSON.stringify(esperado, null, 2) + "\n");
+      console.log(`  FIX  ${nome.padEnd(18)} pin regerado`);
+      sincronizados++;
+    } else {
+      console.log(`  !!   ${nome.padEnd(18)} pin DIVERGE da fonte (${atual?.sha256 ? atual.sha256.slice(0, 12) : "ausente"} ≠ ${sha256.slice(0, 12)})`);
+      divergentes++;
+    }
+  }
+}
+
 if (divergentes) {
   console.log(`\n${divergentes} cópia(s) fora de sincronia.`);
   console.log("Corrija com: node tools/sync-boot.mjs --fix   (ou registre o bootstrap como PRÓPRIO em tools/sync-boot.mjs)");
