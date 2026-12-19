@@ -47,3 +47,24 @@ test("motor divergente no mcp-bridge falha e --fix ressincroniza", () => {
   assert.equal(readFileSync(join(root, "plugins/mcp-bridge/sync.mjs"), "utf8"), MOTOR);
   assert.equal(tool().status, 0);
 });
+
+test("boot próprio registrado em PROPRIOS (copilot-memory) passa mesmo diferente da fonte", () => {
+  put("plugins/copilot-memory/boot.mjs", "// boot com verificação por sync.pin.json\n");
+  const r = tool();
+  assert.equal(r.status, 0, r.stdout);
+  assert.match(r.stdout, /copilot-memory\s+bootstrap próprio — .*sync\.pin\.json/);
+});
+
+test("boot divergente de plugin não registrado continua falhando", () => {
+  put("plugins/outro-plugin/boot.mjs", "// boot divergente\n");
+  const r = tool();
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /outro-plugin\s+DIVERGE da fonte/);
+});
+
+test("--fix não sobrescreve o boot próprio do copilot-memory", () => {
+  const proprio = "// boot com verificação por sync.pin.json\n";
+  put("plugins/copilot-memory/boot.mjs", proprio);
+  assert.equal(tool("--fix").status, 0);
+  assert.equal(readFileSync(join(root, "plugins/copilot-memory/boot.mjs"), "utf8"), proprio);
+});

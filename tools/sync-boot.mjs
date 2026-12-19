@@ -32,6 +32,7 @@ const fix = process.argv.includes("--fix");
  * quebraria o requisito que cada um documenta no próprio arquivo.
  */
 const PROPRIOS = {
+  "copilot-memory": "bootstrap com verificação de integridade por sync.pin.json: só executa o canvas-sync cujo sha256 bate com o pin enviado com a release",
   "mcp-bridge": "bootstrap SEM REDE (requisito enterprise): roda o sync.mjs vendorizado, não baixa nada",
   "modo-auto": "bootstrap próprio, com lógica adicional do produto",
   "visual-explainer": "bootstrap próprio, menor: não usa o fluxo completo do canvas-sync",
