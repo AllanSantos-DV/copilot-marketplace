@@ -34,3 +34,8 @@ A description do `plugin.json` do copilot-mobile precisa bater com a do manifest
 O copilot-memory ganha uma versão nova no repo de origem (lacunas técnicas apontadas em
 `docs/research/2026-12-19-copilot-memory-familia-boss.md`). Esta vitrine vende essa versão só depois
 do release da origem: vender, subir `version`, atualizar a página, `node docs/build.mjs`, `gate mark`.
+
+`voice-chat` (origem `copilot-voice`), achados da prova de hardware ausente
+(`docs/research/2026-12-19-voice-chat-hardware-ausente.md`): D1 `voice-worker.mjs` sem `case "mic"` (aviso de microfone nunca chega à UI);
+D2 `voice_worker.py:1118` não se recupera depois das 12 tentativas; D3 `voice_worker.py:89-94` exige módulos que o worker não usa;
+D4 `vox_sdk.py:651-690` mascara `mic_open_failed` como `pipe_broken`. A correção é no repo de origem; este repo vende depois da release.
