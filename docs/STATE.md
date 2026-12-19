@@ -48,6 +48,6 @@ Cada plugin que baixa o motor do canvas-sync leva um `sync.pin.json` com o sha25
 ## Problemas conhecidos
 
 - O `visual-explainer` tem `description` com 758 caracteres (limite 1024; o gate avisa acima de 600).
-- O `plugins/modo-auto/selftest/memory-validator-smoke.mjs` traz um caminho local vendado da origem do modo-auto; só some quando a origem for corrigida.
+- Remendos locais no `modo-auto` vendado, que a origem (parada) precisa carregar, senão o próximo sync os desfaz: o `selftest/memory-validator-smoke.mjs` usa um diretório temporário em vez de um caminho de usuário literal, e o `boot.mjs` verifica o pin.
 - O boot do `modo-auto` foi adaptado aqui para verificar o pin; a origem está parada e um novo sync dela o sobrescreve.
 - O `copilot plugin update` pela CLI fica com a lista de plugins registrados antiga até a próxima release de cada plugin.

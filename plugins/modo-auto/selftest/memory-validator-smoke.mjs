@@ -205,7 +205,7 @@ run("git remote é normalizado e portável (mesmo id de https e de ssh)", () => 
   assert.strictEqual(normalizeGitRemote("git@github.com:Acme/Widgets.git"), "github.com/acme/widgets");
 });
 run("PISO anti-caminho: id com cara de path é RECUSADO mesmo se alguém declarar", () => {
-  assert.throws(() => assertSafeProjectId("C:\\Users\\allan\\.copilot"), /caminho de sistema de arquivos/);
+  assert.throws(() => assertSafeProjectId(join(tmpdir(), "proj", ".copilot")), /caminho de sistema de arquivos/);
   assert.throws(() => assertSafeProjectId("/home/x/proj"), /caminho de sistema de arquivos/);
   assert.strictEqual(assertSafeProjectId("github.com/dono/appdata"), "github.com/dono/appdata", "segmento 'appdata' num id legítimo passa");
 });

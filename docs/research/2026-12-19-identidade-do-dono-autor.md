@@ -19,3 +19,7 @@ Regra do dono: o nome é público e fica como autor, publicador e crédito; e-ma
 - `docs/build.mjs`: rodapé "Feito por Allan Santos".
 - `AGENTS.md`: exemplos e regra do `author.name`.
 - `tests/owner-identity.test.mjs`: falha se redação neutra trocar o nome no manifesto, nos `plugin.json` ou nas páginas geradas, e se aparecer e-mail ou caminho local de usuário. `NEUTRAL_AT_ORIGIN` lista os três plugins cuja origem ainda precisa mudar e acusa quando um deles já traz o nome.
+
+## Remendo no modo-auto vendado
+
+`plugins/modo-auto/selftest/memory-validator-smoke.mjs` trazia um caminho de usuário literal numa fixture do teste do piso anti-caminho. O vendado agora usa `join(tmpdir(), "proj", ".copilot")`, resolvido em tempo de execução; o smoke segue em 57/57. A origem do modo-auto precisa da mesma troca, senão o próximo sync reintroduz o caminho.
