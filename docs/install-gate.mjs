@@ -29,6 +29,7 @@ const gitGlobal = (args) => {
 const currentHooksPath = () => gitGlobal(["--get", "core.hooksPath"]);
 
 const slashes = (p) => p.replace(/\\/g, "/").toLowerCase();
+const isDest = (p) => slashes(p) === slashes(DEST);
 
 /** O hook global de outro dono já delega para DEST (cadeia), então não precisa tomar o core.hooksPath. */
 function chainsTo(hooksPath) {
@@ -49,7 +50,10 @@ function status() {
   console.log(`  instalado:               ${FILES.every((f) => existsSync(join(DEST, f))) ? "sim" : "não"}`);
   const velhos = FILES.filter((x) => existsSync(join(DEST, x)) && norm(readFileSync(join(DEST, x), "utf8")) !== norm(readFileSync(join(SRC, x), "utf8")));
   if (velhos.length) console.log(`  ⚠ cópia instalada difere do repo em: ${velhos.join(", ")} — rode: node docs/install-gate.mjs`);
-  if (hp && hp !== DEST) console.log("  ⚠ core.hooksPath aponta para outro lugar — veja as instruções abaixo.");
+  if (hp && !isDest(hp)) {
+    if (chainsTo(hp)) console.log("  core.hooksPath encadeado para o destino do hook: ok.");
+    else console.log("  ⚠ core.hooksPath aponta para outro lugar — rode o instalador para ver as opções.");
+  }
 }
 
 if (process.argv.includes("--status")) {
@@ -58,7 +62,7 @@ if (process.argv.includes("--status")) {
 }
 
 if (process.argv.includes("--uninstall")) {
-  if (currentHooksPath() === DEST) {
+  if (isDest(currentHooksPath())) {
     execFileSync("git", ["config", "--global", "--unset", "core.hooksPath"]);
     console.log("gate: core.hooksPath global removido.");
   }
@@ -87,7 +91,7 @@ if (!hp) {
   execFileSync("git", ["config", "--global", "core.hooksPath", DEST]);
   console.log(`gate: core.hooksPath global -> ${DEST}`);
   console.log("gate: pronto. O push neste repo agora exige a página revisada.");
-} else if (hp === DEST) {
+} else if (isDest(hp)) {
   console.log("gate: core.hooksPath já apontava para cá — ok.");
 } else if (chainsTo(hp)) {
   console.log(`gate: core.hooksPath global (${hp}) encadeia para ${DEST} — ok.`);

@@ -66,7 +66,7 @@ Você nunca pula esse passo — mas também não o faz sozinho: você **chama o 
 7. **Verificar** — confira o HTML gerado da página (hero, seções, instalar, estrutura, TOC,
    prev/next) e rode `node docs/gate.mjs check` (deve dizer "ok"). Sirva `docs/` e abra no
    navegador se puder.
-8. **Commit** — Conventional Commits, uma linha, com o trailer. Ex.:
+8. **Commit** — Conventional Commits, uma linha, sem trailer de coautoria. Ex.:
    `chore(<nome>): sync v<versão> + página`. Inclua o `docs/.reviewed.json` no commit.
 
 ## O gate de publicação (por que o marcador importa)
@@ -112,8 +112,8 @@ Não delegue o build nem o commit: essa parte é sua.
   nunca como changelog/timeline — reescreva por inteiro a cada versão, sem citar a anterior.
   Máx **1024** chars (o `gate.mjs` bloqueia o push acima disso).
 - ✅ SEMPRE rode `node docs/build.mjs` depois que a página estiver pronta e antes do commit.
-- ✅ SEMPRE commite em Conventional Commits (uma linha) com o trailer
-  `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`.
+- ✅ SEMPRE commite em Conventional Commits (uma linha), sem `Co-authored-by` nem "Generated with …"
+  (o hook global remove e o `pre-push` recusa).
 
 ## Checklist antes do commit
 
@@ -123,4 +123,4 @@ Não delegue o build nem o commit: essa parte é sua.
 - [ ] `description` do manifesto é **semântica** (uso da versão atual), não changelog, e ≤ 1024 chars.
 - [ ] `node docs/build.mjs` rodado sem erro (index + `docs/p/<nome>/` + README).
 - [ ] Página conferida (hero, seções, instalar, estrutura, TOC, prev/next).
-- [ ] Commit Conventional, uma linha, com o trailer.
+- [ ] Commit Conventional, uma linha, sem trailer de coautoria.

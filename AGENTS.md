@@ -229,9 +229,14 @@ repo quando um plugin mudou sem revisão.
   - `node docs/gate.mjs check` → valida a working tree (todo plugin com página + marcador em dia, manifesto = `plugin.json` em name/version/description, `hooks` apontando para arquivo que existe, vitrine e `catalog.json` em sincronia, bootstrap sem divergência). Divergência conhecida, com o conserto pendente no repo de origem, fica nas listas `KNOWN_MANIFEST_DIVERGENCES` e `KNOWN_DANGLING_HOOKS` do `gate.mjs`; o gate pede para tirar a entrada quando ela some.
   - `node docs/gate.mjs mark <nome|--all>` → grava/atualiza o marcador.
   - `node docs/gate.mjs prepush <remoteUrl>` → usado pelo hook; lê a stdin do `pre-push`, e se o
-    remote é este repo, verifica os plugins tocados no push contra o marcador (via `git show` no
-    commit que está subindo). Bloqueia (exit≠0) se faltar revisão, se o contrato do plugin falhar ou se
-    `plugins/<nome>/` mudou sem versão maior.
+    remote é este repo, verifica os plugins tocados no push no commit que está subindo (via `git show`).
+    Bloqueia (exit≠0) se faltar página ou marcador de revisado, se o marcador estiver velho (versão ou hash),
+    se o contrato do plugin falhar (manifesto ≠ `plugin.json`, `hooks` quebrado), se a vitrine gerada
+    (página, card do `index.html`, README, `catalog.json`) mostrar versão ou descrição velhas, se
+    `plugins/<nome>/` mudou sem versão maior ou se alguma `description` do manifesto passar de 1024
+    caracteres. O `check` acrescenta o que só a working tree mostra (bootstrap, motor e pins).
+  - Antes do gate, o mesmo `pre-push` recusa commits com atribuição de IA na mensagem (`Co-authored-by`
+    de agente, "Generated with …").
 - **Hook global (uma vez por máquina):** `node docs/install-gate.mjs` copia
   `docs/githooks/{pre-push,commit-msg}` (sh puro: **nenhum processo node por commit/push**) para
   `~/.copilot/githooks/` e aponta `git config --global core.hooksPath` para lá (ou, se outro
@@ -266,9 +271,10 @@ repo quando um plugin mudou sem revisão.
 > é publicado do repo `copilot-voice`; `action-bridge` é empacotado com esbuild do repo privado do
 > Action; `copilot-mobile`/`copilot-remote` são vendados dos seus repos privados.
 >
-> **Todo sync — script ou à mão — roda o passo 5 (`node docs/build.mjs`).** O `gate.mjs check` pega
-> vitrine velha (card do `index.html` e linha do README), mas o hash do marcador e o `pre-push` cobrem só
-> `plugin.json` + content, não o HTML gerado — rode `check` antes do push. Em 2026-10-11 o
+> **Todo sync — script ou à mão — roda o passo 5 (`node docs/build.mjs`).** O `gate.mjs check` e o
+> `pre-push` pegam vitrine velha (versão e descrição na página, no card do `index.html`, na linha do README
+> e no `catalog.json`), mas o hash do marcador cobre só `plugin.json` + content: o resto do HTML gerado
+> não é conferido byte a byte — rode `check` antes do push. Em 2026-10-11 o
 > `publish.ps1` do `copilot-voice` fez `gate mark` sem build e a vitrine ficou mostrando o
 > voice-chat em v2.3.17 depois do sync v2.3.18.
 
@@ -327,8 +333,8 @@ papel inline seguindo o `vitrine`). Detalhes na seção "Como delegar" do `publi
 
 - **Conventional Commits**, assunto em **uma linha** (`feat:`, `fix:`, `chore:`, `docs:`…),
   com escopo do plugin quando fizer sentido: `chore(voice-chat): sync v1.2.1`.
-- Inclua o trailer:
-  `Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>`.
+- **Sem trailer `Co-authored-by` e sem linha "Generated with …"**: o hook global de `commit-msg` remove
+  a atribuição de agente da mensagem e o de `pre-push` recusa o push de commit que ainda a traga.
 
 ## 9. Checklist antes do commit
 
@@ -337,11 +343,11 @@ papel inline seguindo o `vitrine`). Detalhes na seção "Como delegar" do `publi
 - [ ] Entrada correspondente em `.github/plugin/marketplace.json` (mesma versão/descrição).
 - [ ] `node docs/build.mjs` rodado (index.html + `docs/p/<nome>/` + tabela do README atualizados).
 - [ ] `node docs/gate.mjs mark <nome>` rodado e `docs/.reviewed.json` incluído no commit (§6.2).
-- [ ] `node docs/gate.mjs check` diz "ok" (o `pre-push` não roda o `check`: ele só confere o marcador; o `check` é a conferência completa, inclusive da vitrine gerada).
+- [ ] `node docs/gate.mjs check` diz "ok" (o `pre-push` confere só o que o push toca, no commit que sobe; o `check` é a conferência completa da working tree, inclusive bootstrap, motor e pins).
 - [ ] Mexeu no `boot.mjs`? Editou a **fonte** (`plugins/canvas-sync/boot.mjs`) e rodou
       `node tools/sync-boot.mjs --fix` — nunca uma cópia isolada (§10).
 - [ ] Nada editado à mão em `plugins/<nome>/` nem nos `.html` gerados (`index.html`, `p/<nome>/`).
-- [ ] Commit em Conventional Commits, uma linha, com o trailer.
+- [ ] Commit em Conventional Commits, uma linha, sem trailer de coautoria.
 
 ## 10. O bootstrap tem UMA fonte (`tools/sync-boot.mjs`)
 

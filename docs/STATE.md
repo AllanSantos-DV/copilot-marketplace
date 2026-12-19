@@ -18,6 +18,7 @@ Vitrine pública de plugins do GitHub Copilot CLI. O commit em `main` é a publi
 | `docs/research/` | Medições e decisões, com data. |
 | `docs/BACKLOG.md` | O que muda o uso do produto e ainda está aberto. |
 | `docs/MILESTONES.md` | Uma linha por marco concluído. |
+| `docs/glossario.md` | Termos do projeto. |
 
 ## Pontos de entrada
 
