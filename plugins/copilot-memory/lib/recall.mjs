@@ -113,13 +113,21 @@ function formatEnvelope(env, projectId, o) {
     return { text: [header, ...sections].join("\n\n"), count: total, projectId, source: "compose", pointerIds };
 }
 
-// Fallback quando o compose falha/estoura (medido lento sob carga): usa o `context` ESCOPADO
-// por project_id — 1 busca só (~2ms medido), formatado, escopado (não vaza). Se o context também
-// falhar, tenta `search` escopado como último recurso. Nunca busca aberta.
+/**
+ * Fallback quando o compose falha/estoura (medido lento sob carga): usa o `context` ESCOPADO por project_id
+ * (1 busca só, formatado, escopado — não vaza). Se o context também falhar, tenta `search` escopado como
+ * último recurso. Nunca busca aberta. O corte de relevância do search é aplicado no cliente, sobre o cosine
+ * (passar minScore ao servidor o põe num modo de score não-normalizado).
+ * @returns {Promise<{text: string|null, count: number, projectId: string, source: string, pointerIds: string[], failures: {leg: string, error: string}[], exhausted: boolean}>}
+ * exhausted = nenhuma perna do fallback respondeu (ambas lançaram).
+ * Technical doc: docs/scope/technical/lib.md#lib/recall.mjs::fallbackScoped
+ */
 async function fallbackScoped(client, projectId, q, o) {
-    if (!projectId) return { text: null, count: 0, projectId, source: "fallback", pointerIds: [] };
+    const failures = [];
+    const none = (source) => ({ text: null, count: 0, projectId, source, pointerIds: [], failures, exhausted: false });
+    if (!projectId) return none("fallback");
 
-    // 1ª opção: context escopado (barato + já formatado pelo servidor).
+    let contextFailed = false;
     try {
         const r = await client.context(q, { topK: o.maxItems, maxTokens: 900, metadata: { project_id: projectId }, timeoutMs: o.timeoutMs });
         const ctx = r && typeof r.context === "string" ? r.context.trim() : "";
@@ -127,54 +135,64 @@ async function fallbackScoped(client, projectId, q, o) {
             const header =
                 `# 🧠 Memória do projeto (copilot-memory)\n` +
                 `_Recall escopado (context, fallback do compose) · project_id: ${projectId}._`;
-            return { text: `${header}\n\n${ctx}`, count: 1, projectId, source: "fallback-context", pointerIds: [] };
+            return { text: `${header}\n\n${ctx}`, count: 1, projectId, source: "fallback-context", pointerIds: [], failures, exhausted: false };
         }
-    } catch { /* tenta search abaixo */ }
+    } catch (e) {
+        contextFailed = true;
+        failures.push({ leg: "context", error: String(e?.message || e) });
+    }
 
-    // 2ª opção: search escopado cru. Busca SEM minScore — passar minScore ao servidor o põe num modo de
-    // score NÃO-normalizado (BM25/híbrido, escala ~0..N em vez do cosine 0..1 — validado ao vivo, ver
-    // lição em extension.mjs). O corte de relevância é aplicado AQUI no cliente, sobre o cosine.
     let results = [];
+    let searchFailed = false;
     try {
         const r = await client.search(q, { topK: o.maxItems, metadata: { project_id: projectId }, timeoutMs: o.timeoutMs });
         results = (r && r.results) || [];
-    } catch {
-        results = [];
+    } catch (e) {
+        searchFailed = true;
+        failures.push({ leg: "search", error: String(e?.message || e) });
     }
     if (o.minScore != null) {
         results = results.filter((x) => Number(x.score) >= o.minScore);
     }
-    if (!results.length) return { text: null, count: 0, projectId, source: "fallback", pointerIds: [] };
+    if (!results.length) return { ...none("fallback"), exhausted: contextFailed && searchFailed };
     const lines = results.slice(0, o.maxItems).map((r) => `- (${(Number(r.score) || 0).toFixed(2)}) ${clampText(r.text, o.maxCharsPerItem)}`);
     const header =
         `# 🧠 Memória do projeto (copilot-memory)\n` +
         `_Recall escopado (search, fallback) · project_id: ${projectId} · ${lines.length} ${lines.length === 1 ? "item" : "itens"}._`;
-    return { text: [header, "## Do projeto", ...lines].join("\n"), count: lines.length, projectId, source: "fallback-search", pointerIds: [] };
+    return { text: [header, "## Do projeto", ...lines].join("\n"), count: lines.length, projectId, source: "fallback-search", pointerIds: [], failures, exhausted: false };
 }
 
-// Ponto de entrada usado pelos hooks. Retorna { text, count, projectId, source }.
-// text=null quando não há nada relevante (ex.: projeto novo sem memória).
+/**
+ * Ponto de entrada usado pelos hooks. text=null quando não há nada relevante (ex.: projeto novo sem memória).
+ * `failures` lista as pernas (compose, context, search) que lançaram; `exhausted` indica que nenhuma perna
+ * respondeu (o servidor falhou, não é "sem memória").
+ * @returns {Promise<{text: string|null, count: number, projectId: string|null, source: string, pointerIds: string[], failures: {leg: string, error: string}[], exhausted: boolean}>}
+ * Technical doc: docs/scope/technical/lib.md#lib/recall.mjs::composeRecall
+ */
 export async function composeRecall(client, workingDirectory, query, opts = {}) {
     const o = { ...recallOptsFromEnv(), ...opts };
     const projectId = tryResolveProjectId(workingDirectory);
     const q = String(query || "").trim();
-    if (!q) return { text: null, count: 0, projectId, source: "none", pointerIds: [] };
+    const skipped = (source, pid) => ({ text: null, count: 0, projectId: pid, source, pointerIds: [], failures: [], exhausted: false });
+    if (!q) return skipped("none", projectId);
     // Escopo ESTRITO: sem project_id estável (nem marcador nem git remote) NÃO injeta recall — honra
     // a decisão "sem identificador estável = sem recall". O nudge de scaffold (session-start) já avisa.
-    if (!projectId) return { text: null, count: 0, projectId: null, source: "no-scope", pointerIds: [] };
+    if (!projectId) return skipped("no-scope", null);
 
     let env = null;
+    const failures = [];
     try {
         env = await client.compose(q, { projectId, timeoutMs: o.composeTimeoutMs || o.timeoutMs });
-    } catch {
-        env = null; // compose ausente/erro/timeout → fallback escopado (context)
+    } catch (e) {
+        failures.push({ leg: "compose", error: String(e?.message || e) });
     }
     if (env && Array.isArray(env.blocks)) {
-        const formatted = formatEnvelope(env, projectId, o);
+        const formatted = { ...formatEnvelope(env, projectId, o), failures, exhausted: false };
         if (formatted.text) return formatted;
         // compose respondeu mas veio VAZIO (corpus não escopado): tenta o fallback escopado antes de desistir.
         const fb = await fallbackScoped(client, projectId, q, o);
-        return fb.text ? fb : formatted;
+        return fb.text ? { ...fb, failures: [...failures, ...fb.failures] } : { ...formatted, failures: [...failures, ...fb.failures] };
     }
-    return fallbackScoped(client, projectId, q, o);
+    const fb = await fallbackScoped(client, projectId, q, o);
+    return { ...fb, failures: [...failures, ...fb.failures] };
 }

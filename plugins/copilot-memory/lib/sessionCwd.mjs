@@ -7,17 +7,11 @@ import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { stateDir as dir } from "./paths.mjs";
+import { readJsonObject } from "./jsonFile.mjs";
 function file() {
     return join(dir(), "session-cwd.json");
 }
-function readAll() {
-    try {
-        const o = JSON.parse(readFileSync(file(), "utf8"));
-        return o && typeof o === "object" ? o : {};
-    } catch {
-        return {};
-    }
-}
+const readAll = () => readJsonObject(file());
 
 // Último workingDirectory conhecido desta sessão (ou null).
 export function readPersistedCwd(sessionId) {

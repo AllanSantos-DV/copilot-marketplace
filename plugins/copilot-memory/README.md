@@ -98,14 +98,22 @@ só **localiza** o marcador na raiz (worktrees) — nunca vira id. Um **piso de 
 | Tool | O que faz |
 |------|-----------|
 | `memory_status` | Daemon vivo? URL/versão + `project_id` do projeto aberto. Não altera nada. |
-| `memory_dashboard` | Abre o **painel (canvas)** lateral: saúde do daemon, escopo (com a escada do `project_id`), documentos recentes, skills e telemetria de recall. Só leitura. |
+| `memory_doctor` | Diagnóstico do servidor: daemon vivo e componentes degradados, versão mínima (batch/documentId 2.33.0; feedback/PATCH 2.19.0), recall de teste no projeto e `features.ingestion`. Só leitura. |
+| `memory_forget` | Esquece um documento do projeto: padrão marca como errado (sai do recall e os bytes ficam; o servidor não tem veredito para reativar); `hardDelete` apaga de vez, só um documento já esquecido e só funciona se o usuário definiu `COPILOT_MEMORY_ALLOW_HARD_DELETE=1` no ambiente (desligado por padrão) e com o código de uso único que a própria ferramenta devolve na primeira chamada (`confirmHardDelete`), repetido depois que o usuário confirma. Recusa documento de outro projeto. |
+| `memory_restore` | Traz de volta um documento esquecido: grava os bytes preservados como documento novo, sem a marca de esquecido, e devolve o novo id (o servidor não tem veredito que reverta o "errado"). Recusa documento de outro projeto. |
+| `memory_export` / `memory_import` | Só leem e gravam arquivos dentro da pasta do projeto (ou da pasta de estado da memória). Exporta a memória do projeto para um JSON e importa de volta (sempre no projeto atual; em lote quando o servidor suporta). O import também lê o `.jsonl` de memórias do Copilot CLI (memórias de escopo de usuário são ignoradas e avisadas) e aceita `dryRun` para só contar. Cada documento importado leva `imported_from` (nome do arquivo) e `imported_at` nos metadados. |
+| `memory_why` | Mostra o que o recall injetou no último prompt (itens e ids); `forget=<id>` esquece um item errado. Só em memória, nada vai a disco. |
+| `memory_export_agents_md` | Gera, dentro do projeto, um `AGENTS.md` com as skills ativas do projeto, para outros agentes; não sobrescreve um existente sem `overwrite:true`. |
+| _hook_ `onSubagentStart` | Injeta o recall do projeto no prompt inicial de cada subagente (consulta = papel do agente). Respeita `COPILOT_MEMORY_DISABLE=1`. |
+| `memory_dashboard` | Abre o **painel (canvas)** lateral: saúde do daemon, escopo (com a escada do `project_id`), documentos recentes, skills e busca escopada. Só leitura. |
 | `memory_setup` | Provisiona o servidor se ele não existir: baixa a release (verificada por sha256), sobe e aguarda anunciar; se já existir, reusa. Bootstrap inicial. Requer Java 21. |
 | `memory_init_project` | Cria o `.memory/project.json` (project_id estável e portável) analisando a estrutura do projeto. `skip:true` registra "não sugerir aqui". Não sobrescreve. Ao criar, **sinaliza** se há memória sob o escopo antigo (para migrar). |
 | `memory_migrate_scope` | Reatribui documentos de um `project_id` antigo para o novo via PATCH metadata-only (não re-embeda). **Sem `confirm:true` só previsualiza**; nunca move lições globais; avisa quando o escopo antigo é git (risco de órfão). |
-| `memory_search` | Busca semântica **escopada** na memória do projeto. |
+| `memory_search` | Busca semântica **escopada** na memória do projeto; `type` limita a um tipo de documento (ex.: `skill`). |
 | `memory_recent` | Lista os documentos mais recentes do projeto (escopado). |
 | `memory_get` | Recupera o conteúdo completo de um documento por id (drill-down do ponteiro). |
 | `memory_save` | Salva conhecimento/decisão/nota carimbando `project_id`. |
+| `memory_save_document` | Salva documento JÁ TRATADO (curado/consolidado) com upsert idempotente via `documentId`. Suporta **batch**: `memory_save_document {documents: [{content, documentId, type}, ...]}`. |
 | `memory_distill` | **Destilador (curadoria por agente):** força AGORA a curadoria dos checkpoints/turnos não processados. Um curador LLM lê a conversa e extrai lições técnicas E comportamentais, semanticamente. Já roda em background no SessionStart. |
 | `memory_skill_guide` | Retorna o guia de autoria de skill (formato PT+EN, What/When/Do/Don't, regras da description, pitfalls). |
 | `memory_save_skill` | Salva uma skill (name/description PT + corpo EN) como **candidate**; aceita `evidence[]`; dedup prévio + ledger anti-duplicação. |
@@ -114,7 +122,9 @@ só **localiza** o marcador na raiz (worktrees) — nunca vira id. Um **piso de 
 | `memory_list_skills` | Lista skills (candidate + ativas) do projeto — revisar/promover/invalidar sem duplicar. |
 
 **Hooks** (`onSessionStart`, `onUserPromptSubmitted`): injetam o recall two-tier escopado.
-`COPILOT_MEMORY_DISABLE=1` desliga o recall passivo sem desinstalar.
+`COPILOT_MEMORY_ALLOW_HARD_DELETE=1` liga o `hardDelete` do `memory_forget`; sem ela o apagar-de-vez é recusado com a explicação. `COPILOT_MEMORY_DISABLE=1` desliga o recall passivo sem desinstalar; o painel tem o mesmo interruptor ("Recall automático nos prompts", gravado em `~/.copilot-memory/config.json`), e a variável de ambiente tem precedência.
+
+**Diretrizes do curador por projeto:** em `.memory/project.json`, `"curator": { "guidelines": ["não registre detalhes efêmeros de sessão"] }` (texto ou lista) entra no prompt do curador deste projeto. Sem o campo, nada muda.
 
 ## Grafo semântico (tools `graph_*`)
 
@@ -181,14 +191,15 @@ gatilho do recall** (a skill volta como ponteiro), então ela precisa carregar o
 ```
 plugin.json        metadados + "extensions":["."] + hooks
 hooks.json         SessionStart → node boot.mjs (espelha o plugin p/ ~/.copilot/extensions via canvas-sync)
-boot.mjs           bootstrap do canvas-sync (padrão da vitrine)
+boot.mjs           bootstrap do canvas-sync (padrão da vitrine); só executa um sync cujo sha256 bate com sync.pin.json
+sync.pin.json      hash fixado do canvas-sync, gerado na release (scripts/pinSync.mjs); CANVAS_SYNC_AUTOUPDATE=0 desliga o auto-update
 extension.mjs      entrypoint: joinSession({ tools, canvases, hooks }) — 15 tools + painel + 2 hooks
 lib/daemon.mjs     discovery + health (cliente-puro)
 lib/provision.mjs  auto-provisionamento do server (bootstrap: baixa+verifica+sobe; fail-open)
 lib/projectId.mjs  resolver worktree-safe (.memory/project.json → git → path; força do escopo)
 lib/projectConfig.mjs  lê o .memory/project.json (project_id declarado + defaults/branches)
 lib/scaffold.mjs   guia de escopo asked-once (nudge 1×, marca global, template do project.json)
-lib/client.mjs     cliente REST do daemon
+lib/client.mjs     cliente REST do daemon (inclui saveBatch para batch)
 lib/recall.mjs     compose_recall two-tier + fallback context escopado
 lib/skill.mjs      formato/validação de skill (PT header + EN body)
 lib/skillGuide.mjs guia de autoria (memory_skill_guide)
@@ -196,12 +207,12 @@ lib/transcript.mjs limpeza estrutural (só user+assistant) + agrupamento em bloc
 lib/checkpoints.mjs leitura dos checkpoints do Copilot (saída já curada)
 lib/curationLedger.mjs rastreio incremental por id (não recura)
 lib/curator.mjs    curador + reconciliador LLM num node subprocess limpo (+ curatorWorker.mjs)
-lib/skillCreator.mjs cria/atualiza/promove skill (busca semântica → decide → aplica; projeto e global)
-lib/curation.mjs   orquestra a curadoria (checkpoints + turnos vivos)
+lib/skillCreator.mjs cria/atualiza/promove skill (busca semântica → decide → aplica; projeto e global; suporta batch via applyDecisionsBatch)
+lib/curation.mjs   orquestra a curadoria (checkpoints + turnos vivos; suporta batch via batchPersist)
 lib/redact.mjs     redação de segredos/PII antes de curar
 lib/ledger.mjs     ledger anti-duplicação (skill manual)
-lib/consumption.mjs telemetria client-side ponteiro→fetch
-lib/dashboard.mjs  painel (canvas): server local SDK-free + snapshot (health/escopo/docs/skills/telemetria/escopo obsoleto)
+lib/supervisor.mjs  reinício pedido ao lançador do SO quando o disjuntor abre por falha de conexão (por evento, sem polling)
+lib/dashboard.mjs  painel (canvas): server local SDK-free + snapshot (health/escopo/docs/skills/escopo obsoleto)
 lib/migrate.mjs    migração de escopo aprovada (previewMigration + migrateScope: list→PATCH, idempotente)
 ```
 
@@ -210,8 +221,7 @@ lib/migrate.mjs    migração de escopo aprovada (previewMigration + migrateScop
 `memory_dashboard` abre um painel lateral (canvas) — ou abra "Memory" na seção de canvas do app. Ele
 mostra, ao vivo (auto-refresh) e escopado ao projeto aberto: **saúde do daemon** (online/versão/status),
 o **escopo** com a *escada de resolução* do `project_id` (declared → git-remote → git-base → path → name,
-destacando qual venceu e alertando quando é frágil), **documentos recentes**, **skills** (ativas/candidatas),
-**telemetria de recall** (recalls, ponteiros injetados, fetches e hit-rate ponteiro→fetch) e busca escopada.
+destacando qual venceu e alertando quando é frágil), **documentos recentes**, **skills** (ativas/candidatas) e busca escopada.
 Quando o daemon está offline, oferece **Provisionar servidor** (mesmo caminho consentido do `memory_setup`).
 É **cliente-puro e só leitura** — nunca sobe o server sozinho. O painel só aparece após **reiniciar o app
 uma vez** (o hook `SessionStart` espelha o plugin para `~/.copilot/extensions/` via canvas-sync).
@@ -222,7 +232,17 @@ uma vez** (o hook `SessionStart` espelha o plugin para `~/.copilot/extensions/` 
 - **Java 21** no PATH (o servidor `native-java` roda sobre a JVM; usado pelo auto-provisionamento).
 - Servidor `native-java` como daemon (auto-anunciado em `~/.mcp-memory/run/daemon.json`). Se não
   estiver instalado, o plugin baixa e sobe automaticamente (ver Consentimento). `promote`/`invalidate`
-  usam o lifecycle REST (ADR-016) e requerem o servidor **2.19.0+**.
+  usam o lifecycle REST (ADR-016) e requerem o servidor **2.19.0+**; o lote (`saveBatch`) e o `documentId`
+  (upsert idempotente) requerem **2.33.0+**. O plugin lê a versão do `/health`: num servidor mais antigo a
+  curadoria grava um documento por vez, o `documentId` é descartado com aviso visível e a sessão recebe o
+  alerta de servidor defasado. Componente degradado (ex.: rerank) com status geral saudável também gera aviso.
+
+## Resiliência
+
+Depois de **3 falhas seguidas** do servidor, o recall automático e as gravações da curadoria ficam pausados
+por **5 minutos** (o recall avisa uma vez e volta sozinho; a gravação falha alto dizendo quando retoma). Erros de
+configuração (HTTP 4xx) não contam. Quando o servidor responde "banco ocupado", a escrita da curadoria é
+retentada com espera crescente e, esgotadas as tentativas, o erro sobe.
 
 ## Consentimento
 
@@ -232,15 +252,6 @@ verificada por sha256) e a **execute localmente** para prover a memória. Sem o 
 função — por isso o download é parte esperada da instalação. Para **desativar** o auto-provisionamento,
 defina `COPILOT_MEMORY_AUTOPROVISION=0` (o plugin então apenas reusa um daemon já existente e degrada se
 não houver). O download é sempre do repositório oficial acima, por HTTPS, com verificação de integridade.
-
-### Auto-observação (self-review) — desligada por padrão
-
-O plugin inclui um observador experimental de **auto-revisão** (`selfReview`) que **vem DESLIGADO**. Ele só
-é ativado se você criar `~/.copilot-memory/selfreview.json` com `{"mode":"detect-only"}` (ou `"probe"`).
-Ligado, ele observa a **resposta final** do agente para medir quando um revisor externo seria útil e grava
-uma telemetria **local** em `~/.copilot-memory/selfreview.jsonl` — apenas trechos **redigidos** (segredos
-removidos antes de gravar), nunca a saída crua. Nada é enviado para fora da sua máquina. Para desativar,
-apague o arquivo de config (ou use `{"mode":"off"}`).
 
 ## Licença
 

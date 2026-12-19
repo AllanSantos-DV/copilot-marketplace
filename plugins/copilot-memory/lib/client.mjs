@@ -6,9 +6,26 @@
 //   GET  /health                                        → { status, version, ... }
 // ESCOPO é responsabilidade do CHAMADOR: passe metadata.project_id (via resolveProjectId).
 // O REST é stateless e filtra só pelo metadata enviado — o servidor não adivinha o projeto.
+import { serverCapabilities, MIN_VERSIONS } from "./serverVersion.mjs";
+
 export class MemoryClient {
-    constructor(baseUrl) {
+    /**
+     * @param {string} baseUrl
+     * @param {{version?: string|null}} [opts] versão do servidor (do /health), para o cliente saber o que ele oferece
+     * Technical doc: docs/scope/technical/lib.md#lib/client.mjs::MemoryClient.constructor
+     */
+    constructor(baseUrl, { version = null } = {}) {
         this.base = String(baseUrl).replace(/\/+$/, "");
+        this.capabilities = serverCapabilities(version);
+    }
+
+    /**
+     * @param {"lifecycle"|"batch"|"documentId"} feature
+     * @returns {boolean} se o servidor conectado oferece a capacidade
+     * Technical doc: docs/scope/technical/lib.md#lib/client.mjs::MemoryClient.supports
+     */
+    supports(feature) {
+        return this.capabilities[feature] === true;
     }
 
     async #req(method, path, body, timeoutMs = 15000) {
@@ -55,13 +72,7 @@ export class MemoryClient {
 
     // Documentos recentes (opcionalmente escopados). opts: { limit?, metadata? }
     recent(opts = {}) {
-        const qs = new URLSearchParams();
-        if (opts.limit != null) qs.set("limit", String(opts.limit));
-        if (opts.metadata) {
-            for (const [k, v] of Object.entries(opts.metadata)) qs.set("metadata." + k, String(v));
-        }
-        const q = qs.toString();
-        return this.#req("GET", "/api/v1/documents/recent" + (q ? "?" + q : ""));
+        return this.#req("GET", "/api/v1/documents/recent" + listQuery(opts));
     }
 
     // Salva um documento carimbando o metadata fornecido (inclua project_id do projeto aberto).
@@ -74,11 +85,19 @@ export class MemoryClient {
         return this.#req("POST", "/api/v1/documents", body);
     }
 
-    // Batch: salva N documentos numa única round-trip. Servidor ≥2.33.0.
-    // docs = [{ content, metadata, documentId? }, ...]
-    // → { results: [{ index, status, id?, error? }], succeeded, failed }
+    /**
+     * Salva N documentos numa única round-trip (servidor ≥2.33.0). Em servidor conhecido e defasado rejeita com a
+     * versão mínima em vez de enviar um corpo que ele não entende.
+     * @param {{content: string, metadata?: object, documentId?: string}[]} docs
+     * @param {{timeoutMs?: number}} [opts]
+     * @returns {Promise<{results: {index: number, status: string, id?: string, error?: string}[], succeeded: number, failed: number}>}
+     * Technical doc: docs/scope/technical/lib.md#lib/client.mjs::MemoryClient.saveBatch
+     */
     saveBatch(docs, opts = {}) {
         if (!Array.isArray(docs) || !docs.length) return Promise.resolve({ results: [], succeeded: 0, failed: 0 });
+        if (this.capabilities.known && !this.capabilities.batch) {
+            return Promise.reject(new Error(`saveBatch exige o servidor ${MIN_VERSIONS.batch}+ (conectado: v${this.capabilities.version}); use salvamento individual`));
+        }
         const body = { documents: docs.map((d) => {
             const item = { content: d.content };
             if (d.metadata) item.metadata = d.metadata;
@@ -100,15 +119,13 @@ export class MemoryClient {
         return this.#req("POST", "/api/v1/compose", body, opts.timeoutMs);
     }
 
-    // GET /api/v1/documents?metadata.<k>=v&limit= → { data:[{id,content,metadata,...}], pagination }
+    /**
+     * GET /api/v1/documents?metadata.<k>=v&limit=&offset= → { data:[{id,content,metadata,...}], pagination }
+     * @param {{limit?: number, offset?: number, metadata?: object}} [opts]
+     * Technical doc: docs/scope/technical/lib.md#lib/client.mjs::MemoryClient.list
+     */
     list(opts = {}) {
-        const qs = new URLSearchParams();
-        if (opts.limit != null) qs.set("limit", String(opts.limit));
-        if (opts.metadata) {
-            for (const [k, v] of Object.entries(opts.metadata)) qs.set("metadata." + k, String(v));
-        }
-        const q = qs.toString();
-        return this.#req("GET", "/api/v1/documents" + (q ? "?" + q : ""));
+        return this.#req("GET", "/api/v1/documents" + listQuery(opts));
     }
 
     // PUT /api/v1/documents/{id} { content, metadata } → atualiza (usado para promover candidate→active).
@@ -150,6 +167,18 @@ export class MemoryClient {
     health() {
         return this.#req("GET", "/health");
     }
+}
+
+/** Query string de limit, offset e metadata.<k>, com "?" na frente quando não está vazia. */
+function listQuery(opts) {
+    const qs = new URLSearchParams();
+    if (opts.limit != null) qs.set("limit", String(opts.limit));
+    if (opts.offset != null) qs.set("offset", String(opts.offset));
+    if (opts.metadata) {
+        for (const [k, v] of Object.entries(opts.metadata)) qs.set("metadata." + k, String(v));
+    }
+    const q = qs.toString();
+    return q ? "?" + q : "";
 }
 
 function safeJson(text) {

@@ -6,28 +6,14 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 
 import { stateDir as dir } from "./paths.mjs";
+import { readJsonObject, writeJsonAtomic } from "./jsonFile.mjs";
 
 function file() {
     return join(dir(), "curation-turns.json");
 }
 
-function readAll() {
-    try {
-        const o = JSON.parse(readFileSync(file(), "utf8"));
-        return o && typeof o === "object" ? o : {};
-    } catch {
-        return {};
-    }
-}
-
-function writeAll(obj) {
-    try {
-        mkdirSync(dir(), { recursive: true });
-        const tmp = file() + "." + process.pid + ".tmp";
-        writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-        renameSync(tmp, file());
-    } catch { /* best-effort */ }
-}
+const readAll = () => readJsonObject(file());
+const writeAll = (obj) => writeJsonAtomic(file(), obj);
 
 // Incrementa o contador de turnos da sessão e devolve o NOVO valor. Sem sessão → no-op (0).
 export function bumpTurn(sessionId) {

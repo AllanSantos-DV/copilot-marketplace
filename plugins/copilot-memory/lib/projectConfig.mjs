@@ -84,3 +84,15 @@ export function configMetadata(workspacePath) {
     if (branchMeta) Object.assign(out, branchMeta);
     return out;
 }
+
+/**
+ * Diretrizes do curador declaradas em curator.guidelines (texto ou lista), sem entradas vazias.
+ * @param {object|null} cfg
+ * @returns {string[]}
+ * Technical doc: docs/scope/technical/lib.md#lib/projectConfig.mjs::curatorGuidelines
+ */
+export function curatorGuidelines(cfg) {
+    const g = cfg && cfg.curator && cfg.curator.guidelines;
+    const list = Array.isArray(g) ? g : [g];
+    return list.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 500)).filter(Boolean).slice(0, 10);
+}

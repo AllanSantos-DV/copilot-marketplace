@@ -17,7 +17,6 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { classify, isSearchTool } from "./searchClassifier.mjs";
 import { tryResolveProjectId } from "../projectId.mjs";
-import { logShadow } from "./shadow.mjs";
 import { stateDir } from "../paths.mjs";
 import { buildScopeAlert } from "../scopeAlert.mjs";
 
@@ -98,8 +97,6 @@ function run(text) {
 
     let verdict;
     try { verdict = classify({ toolName, toolInput, cwd }); } catch { return allow(); }
-
-    try { logShadow({ toolName, toolArgs: toolInput, normalized: { operation: "search" }, ms: 0, decision: "grepguard:" + verdict.decision + ":" + mode + (pid ? "" : ":noscope") }); } catch { /* noop */ }
 
     if (verdict.decision === "deny" && mode === "enforce") {
         // Sem escopo, anexa o aviso ACIONÁVEL (definir .memory/project.json / git remote) ao contexto do

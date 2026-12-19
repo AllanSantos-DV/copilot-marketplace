@@ -26,7 +26,7 @@ export function validateDaemonUrl(input) {
 }
 
 // Lê ~/.copilot-memory/config.json (GLOBAL; o daemon é por-máquina, serve todos os projetos). Tolerante:
-// ausente/corrompido → {} (nunca lança). Reusa stateDir() (mesma pasta de grepguard.json/selfreview.json).
+// ausente/corrompido → {} (nunca lança). Reusa stateDir() (mesma pasta de grepguard.json).
 export function readConfig() {
     try {
         const raw = readFileSync(join(stateDir(), "config.json"), "utf8");
@@ -58,6 +58,19 @@ export function configuredDaemonUrl(env = process.env, readCfg = readConfig) {
 
 // Escrita ATÔMICA do config.json (.tmp + renameSync): evita arquivo truncado/vazio se cair no meio da
 // gravação (que causaria perda silenciosa de config). Preserva o objeto inteiro (as demais chaves).
+/** Como readConfig, mas lança se o arquivo existe e não é um objeto JSON, para as gravações não apagarem as demais chaves. */
+function readConfigForWrite() {
+    let raw;
+    try { raw = readFileSync(join(stateDir(), "config.json"), "utf8"); } catch (e) {
+        if (e && e.code === "ENOENT") return {};
+        throw new Error("não consegui ler config.json: " + (e && e.message || e));
+    }
+    let cfg;
+    try { cfg = JSON.parse(raw); } catch (e) { throw new Error("config.json ilegível (" + e.message + "); corrija o arquivo antes de salvar"); }
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) throw new Error("config.json não é um objeto JSON; corrija o arquivo antes de salvar");
+    return cfg;
+}
+
 function writeConfigAtomic(cfg) {
     const dir = stateDir();
     mkdirSync(dir, { recursive: true });
@@ -72,8 +85,8 @@ function writeConfigAtomic(cfg) {
 export function saveDaemonUrl(url) {
     const v = validateDaemonUrl(url);
     if (!v.ok) return { ok: false, error: v.error };
-    let cfg = {};
-    try { cfg = readConfig() || {}; } catch { cfg = {}; }
+    let cfg;
+    try { cfg = readConfigForWrite(); } catch (e) { return { ok: false, error: e.message }; }
     cfg.daemonUrl = v.url;
     try { writeConfigAtomic(cfg); } catch (e) { return { ok: false, error: "falha ao gravar config: " + (e && e.message || e) }; }
     return { ok: true, url: v.url };
@@ -81,9 +94,34 @@ export function saveDaemonUrl(url) {
 
 // Remove a URL configurada (volta ao registry local / provisionamento opt-in). Preserva outras chaves.
 export function clearDaemonUrl() {
-    let cfg = {};
-    try { cfg = readConfig() || {}; } catch { cfg = {}; }
+    let cfg;
+    try { cfg = readConfigForWrite(); } catch (e) { return { ok: false, error: e.message }; }
     delete cfg.daemonUrl;
     try { writeConfigAtomic(cfg); } catch (e) { return { ok: false, error: "falha ao gravar config: " + (e && e.message || e) }; }
     return { ok: true };
+}
+
+/**
+ * Liga ou desliga o recall automático para toda a máquina. A variável COPILOT_MEMORY_DISABLE=1 tem precedência.
+ * @param {boolean} enabled
+ * @returns {{ok: true, enabled: boolean} | {ok: false, error: string}}
+ * Technical doc: docs/scope/technical/lib.md#lib/daemonConfig.mjs::saveRecallEnabled
+ */
+export function saveRecallEnabled(enabled) {
+    if (typeof enabled !== "boolean") return { ok: false, error: "enabled precisa ser true ou false" };
+    let cfg;
+    try { cfg = readConfigForWrite(); } catch (e) { return { ok: false, error: e.message }; }
+    cfg.recallEnabled = enabled;
+    try { writeConfigAtomic(cfg); } catch (e) { return { ok: false, error: "falha ao gravar config: " + (e && e.message || e) }; }
+    return { ok: true, enabled };
+}
+
+/**
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {boolean} se o recall automático está ligado (ambiente desliga primeiro, depois o config)
+ * Technical doc: docs/scope/technical/lib.md#lib/daemonConfig.mjs::recallEnabled
+ */
+export function recallEnabled(env = process.env) {
+    if (env.COPILOT_MEMORY_DISABLE === "1") return false;
+    return readConfig().recallEnabled !== false;
 }

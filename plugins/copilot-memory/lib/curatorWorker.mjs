@@ -6,6 +6,7 @@
 import { pathToFileURL } from "node:url";
 import { join, delimiter } from "node:path";
 import { existsSync } from "node:fs";
+import { contentText } from "./transcript.mjs";
 
 function sdkIndexUrl() {
     const env = String(process.env.COPILOT_MEMORY_SDK_PATH || "").trim();
@@ -24,13 +25,6 @@ function sdkIndexUrl() {
     return "@github/copilot-sdk";
 }
 
-function contentText(content) {
-    if (content == null) return "";
-    if (typeof content === "string") return content;
-    if (Array.isArray(content)) return content.map((p) => (typeof p === "string" ? p : (p && typeof p.text === "string" ? p.text : ""))).join("");
-    if (typeof content === "object" && typeof content.text === "string") return content.text;
-    return "";
-}
 function assistantText(res) {
     if (!res) return "";
     if (typeof res === "string") return res;

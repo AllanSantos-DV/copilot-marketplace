@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { discover } from "./daemon.mjs";
+import { serverCapabilities, MIN_VERSIONS } from "./serverVersion.mjs";
 
 const RELEASES_API = "https://api.github.com/repos/AllanSantos-DV/mcp-memory-server-releases/releases?per_page=30";
 const MIN_VERSION = [2, 19, 0]; // ADR-016: lifecycle REST (feedback/PATCH) exige ≥2.19.0
@@ -179,6 +180,23 @@ async function waitForAnnounce(timeoutMs = 90000, stepMs = 2000) {
     return null;
 }
 
+/**
+ * Relatório do daemon já vivo, com a versão lida do /health. Um servidor abaixo do mínimo segue em uso (quem
+ * gerencia a atualização é o próprio daemon), mas o relatório acusa a defasagem em vez de fingir suporte total.
+ * @param {{version?: string}} daemon
+ * @returns {{ok: true, reused: true, version: string|null, outdated?: true, missing?: string[], reason?: string}}
+ * Technical doc: docs/scope/technical/lib.md#lib/provision.mjs::reusedReport
+ */
+function reusedReport(daemon) {
+    const version = daemon.version || null;
+    const caps = serverCapabilities(version);
+    if (!caps.missing.length) return { ok: true, reused: true, version };
+    return {
+        ok: true, reused: true, version, outdated: true, missing: caps.missing,
+        reason: `servidor v${version} sem ${caps.missing.join(", ")} (batch/documentId exigem ${MIN_VERSIONS.batch}; feedback/PATCH ${MIN_VERSIONS.lifecycle}): a curadoria usa salvamento individual`,
+    };
+}
+
 // Ponto de entrada. Garante um daemon vivo. Retorna um relatório; NUNCA lança.
 //   { ok, reused?, installed?, pending?, version?, reason? }
 // Deps injetáveis (opts._*) têm defaults reais — servem para testar a orquestração sem IO real.
@@ -191,7 +209,7 @@ export async function ensureServer(opts = {}) {
     const _wait = opts._wait || waitForAnnounce;
 
     const already = await _discover();
-    if (already) return { ok: true, reused: true, version: already.version || null };
+    if (already) return reusedReport(already);
     if (!autoProvisionEnabled()) return { ok: false, reason: "auto-provisionamento desligado (COPILOT_MEMORY_AUTOPROVISION=0)" };
 
     const dir = serverDir();

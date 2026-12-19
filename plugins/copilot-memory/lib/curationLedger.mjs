@@ -6,28 +6,12 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
 
 import { stateDir as dir } from "./paths.mjs";
+import { readJsonObject, writeJsonAtomic } from "./jsonFile.mjs";
 function file() {
     return join(dir(), "curation-ledger.json");
 }
-function readAll() {
-    try {
-        const o = JSON.parse(readFileSync(file(), "utf8"));
-        return o && typeof o === "object" ? o : {};
-    } catch {
-        return {};
-    }
-}
-function writeAll(obj) {
-    try {
-        mkdirSync(dir(), { recursive: true });
-        // Escrita ATÔMICA: grava num tmp e renomeia (rename é atômico no mesmo FS). Evita que um leitor
-        // concorrente (outro fork) veja um arquivo meio-escrito/corrompido. O last-writer-wins residual
-        // entre forks é tolerável — recurar é limitado e o skill-creator deduplica.
-        const tmp = file() + "." + process.pid + ".tmp";
-        writeFileSync(tmp, JSON.stringify(obj, null, 2), "utf8");
-        renameSync(tmp, file());
-    } catch { /* best-effort */ }
-}
+const readAll = () => readJsonObject(file());
+const writeAll = (obj) => writeJsonAtomic(file(), obj);
 
 // Estado de uma sessão: { checkpoints: [id…], liveToId: <último event.id de turno curado> }.
 function sessionState(sessionId) {

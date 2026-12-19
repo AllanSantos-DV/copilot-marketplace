@@ -1,16 +1,46 @@
 // canvas-sync/boot.mjs — bootstrap mínimo embutido em CADA plugin da vitrine.
-// No SessionStart: garante o canvas-sync (baixa se faltar, AUTO-ATUALIZA se a
-// vitrine tem versão mais nova) e o aciona. Assim o usuário só escolhe o plugin —
+// No SessionStart: garante o canvas-sync (baixa se faltar, atualiza quando a vitrine
+// publica o conteúdo que o pin desta release aponta) e o aciona. Assim o usuário só escolhe o plugin —
 // o sync vem/atualiza sozinho e espelha quem é canvas. Self-contained, nunca lança.
+// Nada baixado ou em cache é executado sem bater com o sha256 de sync.pin.json, enviado com a release.
 
-import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, appendFileSync, renameSync, rmSync } from "node:fs";
+import { join, sep, dirname } from "node:path";
 import { homedir } from "node:os";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
+import { createHash } from "node:crypto";
 
 export const DEFAULT_RAW_URL =
     "https://raw.githubusercontent.com/AllanSantos-DV/copilot-marketplace/main/plugins/canvas-sync/sync.mjs";
-const CHECK_THROTTLE_MS = Number(process.env.CANVAS_SYNC_TTL_MS) || 30000; // dedup boots paralelos
+const FAIL_BACKOFF_MS = 10 * 60 * 1000; // após falha de download não paga o prazo a cada sessão
+const FETCH_TIMEOUT_MS = 6000;
+const FETCH_ATTEMPTS = 2;
+const RETRY_BACKOFF_MS = 500;
+const PIN_FILE = "sync.pin.json";
+
+/**
+ * @param {Buffer|Uint8Array} bytes
+ * @returns {string} sha256 em hexadecimal
+ * Technical doc: docs/scope/technical/_root.md#boot.mjs::sha256Hex
+ */
+export function sha256Hex(bytes) {
+    return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * Lê o pin de integridade enviado com a release, ao lado deste arquivo.
+ * @param {string} [dir]
+ * @returns {{sha256: string, version?: string}|null} null se ausente ou inválido
+ * Technical doc: docs/scope/technical/_root.md#boot.mjs::readPin
+ */
+export function readPin(dir = dirname(fileURLToPath(import.meta.url))) {
+    try {
+        const pin = JSON.parse(readFileSync(join(dir, PIN_FILE), "utf8"));
+        return pin && /^[0-9a-f]{64}$/.test(String(pin.sha256)) ? pin : null;
+    } catch {
+        return null;
+    }
+}
 
 export function resolveCopilotHome() {
     const r = process.env.COPILOT_PLUGIN_ROOT || process.env.PLUGIN_ROOT || process.env.CLAUDE_PLUGIN_ROOT || "";
@@ -25,6 +55,23 @@ export function resolveCopilotHome() {
 export function extractVersion(text) {
     const m = /CANVAS_SYNC_VERSION\s*=\s*["']([^"']+)["']/.exec(String(text || ""));
     return m ? m[1] : null;
+}
+
+/**
+ * Grava em arquivo temporário vizinho e renomeia por cima: um boot paralelo nunca lê o arquivo pela metade.
+ * @param {string} path
+ * @param {string | Buffer} data
+ * @param {{write?: typeof writeFileSync, rename?: typeof renameSync}} [io]
+ */
+export function writeFileAtomic(path, data, { write = writeFileSync, rename = renameSync } = {}) {
+    const tmp = `${path}.${process.pid}.tmp`;
+    try {
+        write(tmp, data);
+        rename(tmp, path);
+    } catch (e) {
+        rmSync(tmp, { force: true });
+        throw e;
+    }
 }
 
 // true se a > b (semver-ish, componente a componente).
@@ -58,87 +105,180 @@ export function locateSync(home) {
     return locateInstalled(home);
 }
 
-async function fetchText(url, fetchImpl, timeoutMs = 15000) {
+/**
+ * Uma tentativa de download com prazo; devolve os bytes crus.
+ * @param {string} url
+ * @param {Function} fetchImpl
+ * @param {number} timeoutMs
+ * @returns {Promise<Buffer>}
+ * Technical doc: docs/scope/technical/_root.md#boot.mjs::fetchOnce
+ */
+async function fetchOnce(url, fetchImpl, timeoutMs) {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
         const res = await fetchImpl(url, { signal: ctrl.signal });
         if (!res || !res.ok) throw new Error("HTTP " + (res && res.status));
-        const text = await res.text();
-        if (!text || text.length < 50) throw new Error("conteúdo vazio/curto");
-        return text;
+        const bytes = typeof res.arrayBuffer === "function" ? Buffer.from(await res.arrayBuffer()) : Buffer.from(await res.text(), "utf8");
+        if (bytes.length < 50) throw new Error("conteúdo vazio/curto");
+        return bytes;
     } finally { clearTimeout(t); }
+}
+
+/**
+ * Baixa com tentativas limitadas. Os bytes são hasheados como vieram: res.text() descartaria um BOM e o hash
+ * não bateria com o pin.
+ * @param {string} url
+ * @param {Function} fetchImpl
+ * @param {{timeoutMs: number, attempts: number, sleepImpl: Function}} opts
+ * @returns {Promise<Buffer>}
+ * Technical doc: docs/scope/technical/_root.md#boot.mjs::fetchBytes
+ */
+async function fetchBytes(url, fetchImpl, { timeoutMs, attempts, sleepImpl }) {
+    let last;
+    for (let i = 0; i < attempts; i++) {
+        try { return await fetchOnce(url, fetchImpl, timeoutMs); } catch (e) {
+            last = e;
+            if (i < attempts - 1) await sleepImpl(RETRY_BACKOFF_MS);
+        }
+    }
+    throw last;
 }
 
 function readMeta(metaPath) {
     try { return JSON.parse(readFileSync(metaPath, "utf8")); } catch { return {}; }
 }
 
-// Núcleo testável: deps injetáveis (fetch/import/now). Nunca lança — retorna relatório.
+/**
+ * Garante o canvas-sync e o aciona. Só executa um sync cujo sha256 bate com o pin; um download que não bate é
+ * recusado e reportado em integridade. Deps injetáveis (fetch/import/now/pin). Nunca lança.
+ * @param {object} [deps]
+ * @returns {Promise<object>} relatório do boot
+ * Technical doc: docs/scope/technical/_root.md#boot.mjs::bootstrap
+ */
 export async function bootstrap({
     home = resolveCopilotHome(),
     rawUrl = DEFAULT_RAW_URL,
     fetchImpl = globalThis.fetch,
     importImpl = (href) => import(href),
     now = () => Date.now(),
-    throttleMs = CHECK_THROTTLE_MS,
+    pin = readPin(),
+    fetchTimeoutMs = FETCH_TIMEOUT_MS,
+    sleepImpl = (ms) => new Promise((r) => setTimeout(r, ms)),
+    failBackoffMs = FAIL_BACKOFF_MS,
 } = {}) {
-    const report = { home, downloaded: false, updated: false, ran: false, syncPath: null, version: null, error: null };
+    const report = { home, downloaded: false, updated: false, ran: false, syncPath: null, version: null, error: null, updateCheckError: null, integrityError: null, autoUpdate: process.env.CANVAS_SYNC_AUTOUPDATE !== "0" };
+    const matchesPin = (bytes) => Boolean(pin) && sha256Hex(bytes) === pin.sha256;
+    const mismatch = (bytes) => `o canvas-sync recebido tem sha256 ${sha256Hex(bytes).slice(0, 12)}…, diferente do pin ${pin.sha256.slice(0, 12)}… enviado com este plugin`;
     try {
         const cacheDir = join(home, "canvas-sync");
         const cachePath = join(cacheDir, "sync.mjs");
         const metaPath = join(cacheDir, "installed.json");
+        const download = () => fetchBytes(rawUrl, fetchImpl, { timeoutMs: fetchTimeoutMs, attempts: FETCH_ATTEMPTS, sleepImpl });
         let syncPath = null;
 
         if (existsSync(cachePath)) {
-            // Fonte = cache: auto-update por versão (com throttle p/ dedup de boots paralelos).
-            syncPath = cachePath;
             const meta = readMeta(metaPath);
-            if (now() - (meta.checkedAt || 0) >= throttleMs) {
+            const cacheTrusted = matchesPin(readFileSync(cachePath));
+            const backedOff = Boolean(meta.failedAt) && now() - meta.failedAt < failBackoffMs;
+            let trusted = cacheTrusted;
+            if (report.autoUpdate && !backedOff && !cacheTrusted) {
                 try {
-                    const text = await fetchText(rawUrl, fetchImpl);
-                    const remoteVer = extractVersion(text);
-                    const localVer = meta.version || extractVersion(readFileSync(cachePath, "utf8"));
-                    if (remoteVer && isNewer(remoteVer, localVer)) {
-                        writeFileSync(cachePath, text);
+                    if (!pin) throw new Error(`sem ${PIN_FILE} na release: o canvas-sync não é baixado`);
+                    const bytes = await download();
+                    const text = bytes.toString("utf8");
+                    if (!matchesPin(bytes)) {
+                        report.integrityError = mismatch(bytes);
+                        writeFileAtomic(metaPath, JSON.stringify({ ...meta, failedAt: now() }));
+                    } else {
+                        const remoteVer = extractVersion(text);
+                        writeFileAtomic(cachePath, bytes);
                         report.updated = true;
                         report.version = remoteVer;
-                    } else {
-                        report.version = localVer;
+                        trusted = true;
+                        writeFileAtomic(metaPath, JSON.stringify({ version: remoteVer, checkedAt: now() }));
                     }
-                    writeFileSync(metaPath, JSON.stringify({ version: report.version || localVer, checkedAt: now() }));
-                } catch { /* offline: mantém o cache */ }
+                } catch (e) {
+                    report.updateCheckError = String(e?.message || e);
+                    writeFileAtomic(metaPath, JSON.stringify({ ...meta, failedAt: now() }));
+                }
             } else {
                 report.version = meta.version || null;
             }
+            if (trusted) {
+                syncPath = cachePath;
+            } else {
+                report.error = pin
+                    ? "verificação de integridade: o canvas-sync em cache não bate com o pin desta versão do plugin e não pôde ser corrigido; não foi executado"
+                    : `verificação de integridade: sem ${PIN_FILE} na release; o canvas-sync em cache não foi executado`;
+            }
         } else {
             const inst = locateInstalled(home);
-            if (inst) {
-                syncPath = inst; // canvas-sync instalado como plugin — gerenciado pelo plugin system
+            if (inst && matchesPin(readFileSync(inst))) {
+                syncPath = inst;
+            } else if (!pin) {
+                report.integrityError = `sem ${PIN_FILE} na release: o canvas-sync não é baixado nem executado`;
             } else {
-                const text = await fetchText(rawUrl, fetchImpl);
-                mkdirSync(cacheDir, { recursive: true });
-                writeFileSync(cachePath, text);
-                const ver = extractVersion(text);
-                writeFileSync(metaPath, JSON.stringify({ version: ver, checkedAt: now() }));
-                report.downloaded = true;
-                report.version = ver;
-                syncPath = cachePath;
+                const meta = readMeta(metaPath);
+                if (Boolean(meta.failedAt) && now() - meta.failedAt < failBackoffMs) {
+                    report.updateCheckError = "download recusado há pouco; nova tentativa após o recuo";
+                } else {
+                    try {
+                        const bytes = await download();
+                        if (!matchesPin(bytes)) {
+                            report.integrityError = mismatch(bytes);
+                            mkdirSync(cacheDir, { recursive: true });
+                            writeFileAtomic(metaPath, JSON.stringify({ failedAt: now() }));
+                        } else {
+                            mkdirSync(cacheDir, { recursive: true });
+                            writeFileAtomic(cachePath, bytes);
+                            const ver = extractVersion(bytes.toString("utf8"));
+                            writeFileAtomic(metaPath, JSON.stringify({ version: ver, checkedAt: now() }));
+                            report.downloaded = true;
+                            report.version = ver;
+                            syncPath = cachePath;
+                        }
+                    } catch (e) {
+                        mkdirSync(cacheDir, { recursive: true });
+                        writeFileAtomic(metaPath, JSON.stringify({ failedAt: now() }));
+                        throw e;
+                    }
+                }
             }
         }
 
         report.syncPath = syncPath;
-        const mod = await importImpl(pathToFileURL(syncPath).href);
-        if (mod && typeof mod.syncCanvases === "function") {
-            report.result = mod.syncCanvases(home, {});
-            report.ran = true;
-        } else {
-            report.error = "sync.mjs sem export syncCanvases";
+        if (syncPath) {
+            const mod = await importImpl(pathToFileURL(syncPath).href);
+            if (mod && typeof mod.syncCanvases === "function") {
+                report.result = mod.syncCanvases(home, {});
+                report.ran = true;
+            } else {
+                report.error = "sync.mjs sem export syncCanvases";
+            }
         }
     } catch (e) {
         report.error = String(e?.message || e);
     }
     return report;
+}
+
+/**
+ * Avisos visíveis do boot: sync atualizado, falha na checagem de update e falha de download/execução.
+ * @param {object} report relatório de bootstrap()
+ * @returns {string[]}
+ * Technical doc: docs/scope/technical/_root.md#boot.mjs::noticeMessages
+ */
+export function noticeMessages(report) {
+    const msgs = [];
+    if (!report) return msgs;
+    if (report.updated) msgs.push(`\u2139\uFE0F canvas-sync atualizado para v${report.version}.`);
+    if (report.downloaded) msgs.push(`\u2139\uFE0F canvas-sync v${report.version} instalado.`);
+    if (report.integrityError) msgs.push(`\u26A0\uFE0F canvas-sync: verificação de integridade falhou (${report.integrityError}); nada foi gravado nem executado a partir do download.`);
+    if (report.updateCheckError) msgs.push(`\u26A0\uFE0F canvas-sync: não consegui checar atualização (${report.updateCheckError}); segue com a versão instalada.`);
+    if (report.error) msgs.push(`\u26A0\uFE0F canvas-sync: falhou (${report.error}); o plugin não será espelhado/atualizado nesta sessão.`);
+    if (report.fatal) msgs.push(`\u26A0\uFE0F canvas-sync: erro fatal no boot (${report.fatal}).`);
+    return msgs;
 }
 
 // Aviso visível na timeline quando houve canvas novo/atualizado (gatilho de reinício).
@@ -160,6 +300,9 @@ export async function runAsHook() {
         mkdirSync(dir, { recursive: true });
         appendFileSync(join(dir, "boot.log"), JSON.stringify({ at: new Date().toISOString(), ...report }) + "\n");
     } catch {}
+    for (const message of noticeMessages(report)) {
+        try { process.stdout.write(JSON.stringify({ type: "progress", message }) + "\n"); } catch {}
+    }
     if (report && report.result) emitRestartAlert(report.result.mirrored);
 }
 

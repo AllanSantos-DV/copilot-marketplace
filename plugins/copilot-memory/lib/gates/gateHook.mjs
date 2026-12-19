@@ -16,7 +16,6 @@
 // Fail-open: qualquer erro → allow silencioso. Hot path: lê cache de policy + recibos LOCAIS (sem daemon).
 
 import { normalizeEvent } from "./eventNormalizer.mjs";
-import { logShadow, logContract } from "./shadow.mjs";
 import { readPolicies, matchPolicies } from "./policyCache.mjs";
 import { subjectHashFor, findValidReceipt } from "./receipts.mjs";
 
@@ -42,25 +41,18 @@ function run(text) {
     let input;
     try { input = JSON.parse(text); } catch { return allow(); }
 
-    try { logContract(input); } catch { /* noop */ }
-
     const toolName = pick(input, ["tool_name", "toolName", "name"]);
     const toolArgs = pick(input, ["tool_input", "toolArgs", "toolInput", "arguments", "input", "args"]);
     const cwd = pick(input, ["cwd", "workingDirectory", "working_directory"]);
 
-    const t0 = hrms();
     let normalized = null;
     try { normalized = normalizeEvent({ toolName, toolArgs, workingDirectory: cwd }); } catch { normalized = null; }
-    const ms = hrms() - t0;
 
-    if (!normalized) { obs(toolName, toolArgs, null, ms, "observe"); return allow(); }
+    if (!normalized) return allow();
 
     let policies = [];
     try { policies = matchPolicies(normalized, readPolicies()); } catch { policies = []; }
-    if (!policies.length || MODE === "observe") {
-        obs(toolName, toolArgs, normalized, ms, policies.length ? "observe" : "no-policy");
-        return allow();
-    }
+    if (!policies.length || MODE === "observe") return allow();
 
     // ENFORCE PRIMEIRO: uma policy bloqueante (enforce) SEMPRE vence uma advisory (suggest). Antes o loop
     // dava return "allow" na 1ª suggest, curto-circuitando uma enforce posterior (revisão externa, medium).
@@ -72,22 +64,16 @@ function run(text) {
         const receipt = subject ? findValidReceipt(String(needReceipt), subject) : null;
         if (!receipt) {
             const dec = p.decision === "deny" ? "deny" : "ask";
-            return decide(dec, normalized, ms, toolName, toolArgs, blockText(p, normalized, subject), "no-receipt");
+            return decide(dec, blockText(p, normalized, subject));
         }
     }
     // Nenhuma enforce barrou → se houver suggest, injeta a dica (allow); senão, allow silencioso.
     const suggestP = policies.find((p) => p.enforcement === "suggest");
-    if (suggestP) return decide("allow", normalized, ms, toolName, toolArgs, suggestText(suggestP), "suggest");
-    obs(toolName, toolArgs, normalized, ms, "receipt-ok");
+    if (suggestP) return decide("allow", suggestText(suggestP));
     return allow();
 }
 
-function obs(toolName, toolArgs, normalized, ms, tag) {
-    try { logShadow({ toolName, toolArgs, normalized, ms, decision: tag }); } catch { /* noop */ }
-}
-
-function decide(decision, normalized, ms, toolName, toolArgs, reason, tag) {
-    obs(toolName, toolArgs, normalized, ms, decision + (tag ? ":" + tag : ""));
+function decide(decision, reason) {
     if (decision === "allow") {
         if (reason) return emit({ hookSpecificOutput: { permissionDecision: "allow", additionalContext: reason } });
         return allow();
@@ -113,7 +99,6 @@ function suggestText(policy) {
     return `Gate "${policy.gate_id}" (sugestao): ${policy.description || ""} Acao recomendada: ${policy.action || "revisar"}.`;
 }
 
-function hrms() { try { return Number(process.hrtime.bigint()) / 1e6; } catch { return Date.now(); } }
 function allow() { process.exit(0); }
 function emit(payload) {
     try { process.stdout.write(JSON.stringify(payload) + "\n", () => process.exit(0)); }

@@ -4,6 +4,7 @@
 // ou EVOLUIR para global (lição generalizável além do projeto). A decisão quando há ambiguidade é
 // semântica (reconciliador LLM). Segue o padrão: frontmatter PT + corpo EN.
 import { buildSkillDocument, validateSkill, TYPE_ACTIVE } from "./skill.mjs";
+import { withBusyRetry, isDatabaseBusy } from "./busyRetry.mjs";
 
 export const GLOBAL_TYPE = "skill_global";
 
@@ -66,13 +67,22 @@ export async function decideSkill(lesson, { client, projectId, sessionId, reconc
     return { ...decision, decision, known, lesson };
 }
 
-// Aplicar uma decisão (decideSkill) — pode envolver save/update/patchMetadata.
-export async function applyDecision(client, projectId, sessionId, result) {
+/**
+ * Aplica uma decisão (decideSkill): pode envolver save/update/patchMetadata. As escritas retentam quando o
+ * servidor responde "banco ocupado".
+ * @param {object} client
+ * @param {string} projectId
+ * @param {string} sessionId
+ * @param {object} result saída de decideSkill
+ * @param {{retries?: number, baseMs?: number, sleep?: Function}} [retry]
+ * Technical doc: docs/scope/technical/lib.md#lib/skillCreator.mjs::applyDecision
+ */
+export async function applyDecision(client, projectId, sessionId, result, retry) {
     const { decision, known, lesson } = result;
     // O action pode estar no result (top-level) ou no decision
     const action = result.action || decision.action;
     const decisionWithAction = { ...decision, action };
-    return await apply(client, projectId, sessionId, lesson, decisionWithAction, known);
+    return await apply(client, projectId, sessionId, lesson, decisionWithAction, known, retry);
 }
 
 // Cria/atualiza/promove uma skill a partir de uma lição. deps: { client, projectId, sessionId,
@@ -82,8 +92,20 @@ export async function createOrUpdateSkill(lesson, { client, projectId, sessionId
     return await applyDecision(client, projectId, sessionId, result);
 }
 
-// Aplicar múltiplas decisões em batch (create-only para saveBatch). Retorna { results, succeeded, failed }.
-export async function applyDecisionsBatch(client, projectId, sessionId, results) {
+/**
+ * Aplica várias decisões: os creates vão em lote (saveBatch) e o resto individualmente. Com `batchSupported`
+ * falso (servidor sem batch) os creates seguem um a um. Escritas retentam em "banco ocupado"; o erro persistente
+ * sobe nos resultados de cada item, nunca é engolido.
+ * @param {object} client
+ * @param {string} projectId
+ * @param {string} sessionId
+ * @param {object[]} results decisões de decideSkill
+ * @param {{batchSupported?: boolean, retries?: number, baseMs?: number, sleep?: Function}} [opts]
+ * @returns {Promise<{results: object[], succeeded: number, failed: number, skipped: number}>}
+ * Technical doc: docs/scope/technical/lib.md#lib/skillCreator.mjs::applyDecisionsBatch
+ */
+export async function applyDecisionsBatch(client, projectId, sessionId, results, opts = {}) {
+    const { batchSupported = true, ...retry } = opts;
     const creates = [];
     const others = [];
     const skipped = [];
@@ -101,8 +123,10 @@ export async function applyDecisionsBatch(client, projectId, sessionId, results)
     
     const summary = { results: [], succeeded: 0, failed: 0, skipped: skipped.length };
     
-    // Aplicar creates em batch
-    if (creates.length > 0) {
+    // Aplicar creates em batch (ou individualmente quando o servidor não oferece batch)
+    if (creates.length > 0 && !batchSupported) {
+        others.unshift(...creates);
+    } else if (creates.length > 0) {
         const docs = creates.map(r => {
             const name = r.decision.name || r.lesson.name;
             const description = r.decision.description || r.lesson.description;
@@ -125,7 +149,8 @@ export async function applyDecisionsBatch(client, projectId, sessionId, results)
         });
         
         try {
-            const batchResult = await client.saveBatch(docs);
+            const batchResult = await withBusyRetry(() => client.saveBatch(docs), retry);
+            if (!batchResult || !Array.isArray(batchResult.results)) throw Object.assign(new Error("resposta do lote sem results"), { name: "BatchResponseError" });
             for (let i = 0; i < creates.length; i++) {
                 const r = creates[i];
                 const batchR = batchResult.results[i];
@@ -138,15 +163,23 @@ export async function applyDecisionsBatch(client, projectId, sessionId, results)
                 }
             }
         } catch (e) {
-            // Fallback para creates individuais se batch falhar
-            for (const r of creates) {
-                try {
-                    const res = await applyDecision(client, projectId, sessionId, r);
-                    summary.results.push(res);
-                    summary.succeeded++;
-                } catch (e2) {
-                    summary.results.push({ action: "create", error: e2.message, name: r.decision.name || r.lesson.name });
+            if (e?.name === "AbortError" || e?.name === "BatchResponseError") {
+                for (const r of creates) {
+                    summary.results.push({ action: "create", error: `lote sem resposta utilizável (${e.message}); não reenviado um a um para não duplicar`, name: r.decision.name || r.lesson.name });
                     summary.failed++;
+                }
+            } else {
+                // Fallback para creates individuais se batch falhar; o lote já esgotou a espera por "banco ocupado".
+                const singleRetry = isDatabaseBusy(e) ? { ...retry, retries: 0 } : retry;
+                for (const r of creates) {
+                    try {
+                        const res = await applyDecision(client, projectId, sessionId, r, singleRetry);
+                        summary.results.push(res);
+                        summary.succeeded++;
+                    } catch (e2) {
+                        summary.results.push({ action: "create", error: e2.message, name: r.decision.name || r.lesson.name });
+                        summary.failed++;
+                    }
                 }
             }
         }
@@ -155,7 +188,7 @@ export async function applyDecisionsBatch(client, projectId, sessionId, results)
     // Aplicar outras ações (update, promote_global) individualmente
     for (const r of others) {
         try {
-            const res = await applyDecision(client, projectId, sessionId, r);
+            const res = await applyDecision(client, projectId, sessionId, r, retry);
             summary.results.push(res);
             summary.succeeded++;
         } catch (e) {
@@ -169,7 +202,13 @@ export async function applyDecisionsBatch(client, projectId, sessionId, results)
 
 const AUTO_SOURCES = new Set(["copilot-curator", "copilot-autoskill", "copilot"]);
 
-async function apply(client, projectId, sessionId, lesson, decision, known = []) {
+/**
+ * Executa a decisão contra o servidor (create/update/promote_global), com retentativa em "banco ocupado".
+ * @returns {Promise<{action: string, id?: string, name: string, reason?: string}>}
+ * Technical doc: docs/scope/technical/lib.md#lib/skillCreator.mjs::apply
+ */
+async function apply(client, projectId, sessionId, lesson, decision, known = [], retry) {
+    const write = (fn) => withBusyRetry(fn, retry);
     const name = decision.name || lesson.name;
     const description = decision.description || lesson.description;
     const body = decision.body || lesson.body;
@@ -185,7 +224,7 @@ async function apply(client, projectId, sessionId, lesson, decision, known = [])
     };
 
     const doCreate = async () => {
-        const saved = await client.save(content, baseMeta({ type: TYPE_ACTIVE, project_id: projectId }));
+        const saved = await write(() => client.save(content, baseMeta({ type: TYPE_ACTIVE, project_id: projectId })));
         return { action: "create", id: saved && saved.id, name };
     };
 
@@ -213,17 +252,17 @@ async function apply(client, projectId, sessionId, lesson, decision, known = [])
     }
 
     if (decision.action === "update") {
-        await client.updateDocument(decision.targetId, content, baseMeta({ type: TYPE_ACTIVE, project_id: projectId }));
+        await write(() => client.updateDocument(decision.targetId, content, baseMeta({ type: TYPE_ACTIVE, project_id: projectId })));
         return { action: "update", id: decision.targetId, name };
     }
 
     if (decision.action === "promote_global") {
         if (decision.targetId) {
-            await client.updateDocument(decision.targetId, content, baseMeta({ type: GLOBAL_TYPE }));
+            await write(() => client.updateDocument(decision.targetId, content, baseMeta({ type: GLOBAL_TYPE })));
             try { await client.patchMetadata(decision.targetId, { type: GLOBAL_TYPE }, ["project_id"]); } catch { /* best-effort */ }
             return { action: "promote_global", id: decision.targetId, name };
         }
-        const saved = await client.save(content, baseMeta({ type: GLOBAL_TYPE }));  // nova global (sem project_id)
+        const saved = await write(() => client.save(content, baseMeta({ type: GLOBAL_TYPE })));
         return { action: "promote_global_new", id: saved && saved.id, name };
     }
 

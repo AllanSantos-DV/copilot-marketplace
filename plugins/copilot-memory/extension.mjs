@@ -12,7 +12,8 @@
 // aprovada (memory_migrate_scope).
 // NB: o import de joinSession é DINÂMICO (dentro do guard no fim) — assim importar { tools, hooks }
 // num harness de smoke não exige resolver @github/copilot-sdk/extension (que só existe no host).
-import { discover } from "./lib/daemon.mjs";
+import { resolveDaemon } from "./lib/daemon.mjs";
+import { recallEnabled } from "./lib/daemonConfig.mjs";
 import { serverGate } from "./lib/serverGate.mjs";
 import { tryResolveProjectId, isFragileScope, resolveFallbackProjectId, fallbackStrength } from "./lib/projectId.mjs";
 import { configMetadata, projectConfigPath } from "./lib/projectConfig.mjs";
@@ -20,9 +21,15 @@ import { shouldOfferScaffold, markAsked, scaffoldGuidance } from "./lib/scaffold
 import { existsSync as existsSyncSafe } from "node:fs";
 import { MemoryClient } from "./lib/client.mjs";
 import { composeRecall, recallOptsFromEnv } from "./lib/recall.mjs";
+import { createBreaker } from "./lib/circuitBreaker.mjs";
+import { guardedRecall, guardedFlush } from "./lib/recallGuard.mjs";
+import { runDoctor, formatDoctor } from "./lib/doctor.mjs";
+import { assertInsideRoots } from "./lib/pathGuard.mjs";
+import { stateDir } from "./lib/paths.mjs";
+import { exportProject, importProject, forgetDocument, restoreDocument, ownDocument, listAllDocuments, renderAgentsMd, writeAgentsMd, FORGOTTEN, humanSource, inspectId } from "./lib/portability.mjs";
 import { validateSkill, buildSkillDocument, TYPE_CANDIDATE, TYPE_ACTIVE } from "./lib/skill.mjs";
 import { SKILL_GUIDE } from "./lib/skillGuide.mjs";
-import { recordRecall, recordFetch } from "./lib/consumption.mjs";
+import { createSupervisor, isLoopbackUrl } from "./lib/supervisor.mjs";
 import { recordDistillation, fingerprint, findFingerprint } from "./lib/ledger.mjs";
 import { ensureServer, autoProvisionEnabled, resolveJava } from "./lib/provision.mjs";
 import { previewMigration, migrateScope } from "./lib/migrate.mjs";
@@ -36,10 +43,18 @@ import { readPersistedCwd, persistCwd } from "./lib/sessionCwd.mjs";
 import { enableGate, disableGate, gateStatus } from "./lib/gates/gateAdmin.mjs";
 import { ensureSeeded, readPolicies } from "./lib/gates/policyCache.mjs";
 import { runGateReview, overrideReceipt } from "./lib/gates/gateReview.mjs";
-import { summarizeShadow } from "./lib/gates/shadow.mjs";
 import { graphTools } from "./lib/graphTools.mjs";
-import { armSelfReview } from "./lib/selfReview.mjs";
 import { buildScopeAlert, inferSuggestedId } from "./lib/scopeAlert.mjs";
+
+// Disjuntores (3 falhas seguidas pausam 5 min): um para o recall dos hooks, outro para as gravações da curadoria.
+let daemonSource = "none";
+let daemonUrl;
+const supervisor = createSupervisor({ isLocal: () => !/^configured/.test(daemonSource) || isLoopbackUrl(daemonUrl) });
+const recallBreaker = createBreaker({ onOpen: (err) => supervisor.onBreakerOpen(err) });
+const curatorBreaker = createBreaker({ onOpen: (err) => supervisor.onBreakerOpen(err) });
+let recallPauseAnnounced = false;
+/** Último recall injetado, só em memória deste processo (nada é gravado em disco). */
+let lastInjectedRecall = null;
 
 // Provisionamento em background disparado no máximo 1× por processo (não repete a cada hook).
 let serverAlerted = false;
@@ -96,7 +111,8 @@ function makeBatchPersistSkill(c, sessionId, workingDirectory) {
         // Aplica todas as decisões coletadas em batch
         flush: async () => {
             if (decisions.length === 0) return { results: [], succeeded: 0, failed: 0, skipped: 0 };
-            const result = await applyDecisionsBatch(c.client, c.projectId, sessionId, decisions);
+            const result = await guardedFlush(curatorBreaker, () =>
+                applyDecisionsBatch(c.client, c.projectId, sessionId, decisions, { batchSupported: !c.client.capabilities.known || c.client.supports("batch") }));
             decisions.length = 0; // limpa após flush
             return result;
         },
@@ -168,6 +184,7 @@ let dashboard = null;
 // PERSISTIDO desta sessão — assim, após um reload da extensão, o painel/tools já resolvem o escopo
 // certo sem esperar o 1º hook (evita mostrar ~/.copilot/raiz git por alguns segundos). Só cai para
 // process.cwd() se não houver nada persistido.
+const MAX_BATCH_DOCUMENTS = 20;
 const SELF_SESSION_ID = process.env.SESSION_ID || "";
 let sessionCwd = readPersistedCwd(SELF_SESSION_ID);
 function rememberCwd(wd) {
@@ -180,19 +197,33 @@ function toolCwd() {
     return sessionCwd || process.cwd();
 }
 
-// Descobre o daemon vivo e monta o cliente + project_id do diretório de trabalho dado.
-// Cliente-puro: se o daemon estiver offline, retorna { ok:false } — nunca sobe nada, nunca lança.
-// features: superfície SOMENTE-LEITURA do servidor (ex.: { ingestion: bool }, native-java ≥2.33.0)
-// para o plugin/agente descobrirem se a curadoria local está ligada. null se o servidor é antigo.
+/**
+ * Caminho pedido pelo modelo para uma tool de arquivo, confinado ao projeto aberto e à pasta de estado da memória.
+ * @param {{workdir: string}} c conexão resolvida
+ * @param {unknown} requested
+ * @returns {string}
+ */
+function projectPath(c, requested) {
+    return assertInsideRoots(String(requested || ""), [c.workdir, stateDir()]);
+}
+
+/**
+ * Descobre o daemon vivo e monta o cliente e o project_id do diretório de trabalho dado; lembra a origem e o endereço do daemon para o supervisor. Cliente puro: com o daemon offline devolve { ok: false }, nunca sobe nada e nunca lança.
+ * @param {string} workingDirectory
+ * @returns {Promise<{ok: boolean, source?: string, reason?: string, url?: string, client?: object, projectId?: string, workdir?: string}>}
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::connect
+ */
 async function connect(workingDirectory) {
-    const info = await discover();
-    if (!info) return { ok: false, reason: "daemon offline (sem daemon.json vivo em ~/.mcp-memory/run)" };
+    const { info, source, configuredUrl } = await resolveDaemon();
+    daemonSource = source;
+    daemonUrl = info?.url || configuredUrl;
+    if (!info) return { ok: false, source, reason: "daemon offline (sem daemon.json vivo em ~/.mcp-memory/run)" };
     return {
         ok: true,
         url: info.url,
         version: info.version ?? null,
         features: info.features ?? null,
-        client: new MemoryClient(info.url),
+        client: new MemoryClient(info.url, { version: info.version }),
         projectId: tryResolveProjectId(workingDirectory),
         workdir: workingDirectory,
     };
@@ -209,11 +240,6 @@ function scopedMeta(c, extra = {}) {
     return base;
 }
 
-// Recall passivo ligado por padrão; COPILOT_MEMORY_DISABLE=1 desliga sem desinstalar.
-function recallEnabled() {
-    return process.env.COPILOT_MEMORY_DISABLE !== "1";
-}
-
 // Trunca texto para exibição concisa nos resultados das tools.
 function clamp(s, n) {
     s = String(s || "").replace(/\s+/g, " ").trim();
@@ -224,26 +250,99 @@ function clamp(s, n) {
 const OPEN_QUERY =
     "visão geral, decisões de arquitetura, convenções e pendências recentes do projeto";
 
-// Gera o recall para um dado workingDirectory + query. Nunca lança. Devolve o objeto de recall
-// completo ({text,count,projectId,source,pointerIds}) ou null (daemon offline) — o objeto deixa
-// os hooks LOGAR o consumo (quais ponteiros foram injetados). Um teto GLOBAL (overallDeadlineMs)
-// garante que o hook nunca bloqueie a sessão, mesmo se as pernas de fallback rodarem em série.
-// Também expõe `features` do daemon (features.ingestion) para o hook decidir nota de capacidade
-// e curadoria por turnos sem um segundo connect.
-async function recallBlock(workingDirectory, query, extraOpts = {}) {
+/**
+ * Gera o recall do projeto para uma consulta. Nunca lança; com o servidor fora, `source` é "none". Um teto global
+ * (overallDeadlineMs) impede que o hook bloqueie a sessão, e `features` do daemon voltam junto para decidir a nota
+ * de capacidade e a curadoria por turnos sem um segundo connect.
+ * @param {string} workingDirectory
+ * @param {string} query
+ * @param {object} [extraOpts] opções de composeRecall
+ * @param {{track?: boolean}} [opts] track=false não registra o texto como "último recall injetado" (memory_why)
+ * @returns {Promise<{text: string|null, count: number, projectId: string|null, source: string, pointerIds: string[], features: object|null, ms: number, failures: object[]}>}
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::recallBlock
+ */
+async function recallBlock(workingDirectory, query, extraOpts = {}, { track = true } = {}) {
+    const empty = { text: null, count: 0, projectId: null, source: "none", pointerIds: [], features: null, ms: 0, failures: [] };
+    if (recallBreaker.isOpen()) return { ...empty, source: "breaker-open", notice: recallPauseNotice() };
     const c = await connect(workingDirectory);
-    const empty = { text: null, count: 0, projectId: null, source: "none", pointerIds: [], features: c.ok ? c.features : null };
-    if (!c.ok) return empty;
-    const opts = { ...recallOptsFromEnv(), ...extraOpts };
-    const deadlineMs = opts.overallDeadlineMs || 4500;
-    let timer;
-    const deadline = new Promise((res) => { timer = setTimeout(() => res(null), deadlineMs); });
-    try {
-        const recall = await Promise.race([composeRecall(c.client, workingDirectory, query, opts), deadline]);
-        return { ...(recall || empty), features: c.features };
-    } finally {
-        clearTimeout(timer); // não deixa timer pendente segurando o event loop quando o recall vence
+    if (!c.ok) {
+        if (c.source === "registry-dead") recallBreaker.recordFailure(new Error("servidor local não responde ao /health"));
+        if (c.source === "configured-unreachable") recallBreaker.recordFailure(new Error(isLoopbackUrl(daemonUrl) ? "servidor local não responde ao /health" : "HTTP: o servidor configurado não responde ao /health"));
+        return empty;
     }
+    empty.features = c.features;
+    const opts = { ...recallOptsFromEnv(), ...extraOpts };
+    const g = await guardedRecall(recallBreaker, () => composeRecall(c.client, workingDirectory, query, opts), { deadlineMs: opts.overallDeadlineMs || 4500 });
+    recallPauseAnnounced = false;
+    if (track && g.recall && g.recall.text) lastInjectedRecall = { text: g.recall.text, projectId: g.recall.projectId, at: new Date().toISOString() };
+    return { ...(g.recall || empty), features: c.features, ms: g.ms, failures: g.failures };
+}
+
+/**
+ * Aviso ÚNICO por pausa: o recall pausado pelo disjuntor tem de ser visível, mas não a cada prompt.
+ * @returns {string|null} null se a pausa já foi anunciada
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::recallPauseNotice
+ */
+function recallPauseNotice() {
+    if (recallPauseAnnounced) return null;
+    recallPauseAnnounced = true;
+    const min = Math.ceil(recallBreaker.state().remainingMs / 60000);
+    return `🧠 RECALL PAUSADO — o servidor de memória falhou 3 vezes seguidas; o recall automático fica pausado por ~${min} min e volta sozinho. AVISE O USUÁRIO; a tool \`memory_doctor\` mostra o diagnóstico.`;
+}
+
+/**
+ * Um documentId que já pertence a outro projeto nunca é regravado: o upsert o reescreveria e o moveria de projeto.
+ * @param {{client: object, projectId: string}} c
+ * @param {(string|undefined)[]} ids
+ * @returns {Promise<string|null>} mensagem de recusa, ou null quando todos os ids são livres ou do projeto
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::foreignIdRefusal
+ */
+async function foreignIdRefusal(c, ids) {
+    for (const id of ids.filter(Boolean)) {
+        const { conflict, live } = await inspectId(c.client, id, c.projectId);
+        if (live && humanSource({ metadata: live })) return `Recusado: o documento [${id}] tem source="${live.source}" (curado por humano ou outra fonte); a captura automática não o sobrescreve.`;
+        if (conflict) return `Recusado: o documento [${id}] ${conflict}; nada foi salvo para não sobrescrevê-lo.`;
+    }
+    return null;
+}
+
+/**
+ * documentId (upsert idempotente) exige servidor ≥2.33.0; num servidor conhecido e defasado o id é descartado
+ * e a resposta avisa — nunca em silêncio.
+ * @returns {boolean} se o documentId pedido deve ser descartado
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::documentIdUnsupported
+ */
+function documentIdUnsupported(c, documentId) {
+    return !!documentId && c.client.capabilities.known && !c.client.supports("documentId");
+}
+/**
+ * @returns {string} aviso visível de que o documentId foi descartado
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::idDroppedNote
+ */
+function idDroppedNote(c) {
+    return ` · ⚠️ documentId ignorado: servidor v${c.client.capabilities.version} não faz upsert idempotente (exige 2.33.0); salvo como documento novo`;
+}
+
+/**
+ * Servidor sem saveBatch: grava um a um e relata o resultado agregado.
+ * @returns {Promise<string>}
+ * Technical doc: docs/scope/technical/_root.md#extension.mjs::saveIndividually
+ */
+async function saveIndividually(c, docs) {
+    let ok = 0, failed = 0, dropped = 0;
+    const ids = [];
+    const errors = [];
+    for (const d of docs) {
+        const idDropped = documentIdUnsupported(c, d.documentId);
+        if (idDropped) dropped++;
+        try {
+            const res = await c.client.save(d.content, d.metadata, { documentId: idDropped ? undefined : d.documentId });
+            ids.push((res && (res.id || res.documentId)) || "?");
+            ok++;
+        } catch (e) { failed++; errors.push(String(e?.message || e)); }
+    }
+    const note = dropped ? ` · ⚠️ ${dropped} documentId ignorado(s) (servidor v${c.client.capabilities.version} < 2.33.0)` : "";
+    return `Salvo individualmente (servidor sem batch, v${c.client.capabilities.version}) (${c.projectId}) · ${ok} sucesso(s), ${failed} falha(s)${ids.length ? " · ids=" + ids.join(", ") : ""}${errors.length ? " · erros: " + errors.slice(0, 3).join(" | ") : ""}${note}`;
 }
 
 export const tools = [
@@ -425,10 +524,23 @@ export const tools = [
         },
 
         {
+            name: "memory_doctor",
+            description:
+                "Diagnostica o servidor de memória: daemon vivo (e componentes degradados), versão mínima para batch/" +
+                "documentId/lifecycle, um recall de teste no projeto aberto e a capacidade de ingestão. Só leitura.",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+            handler: async () => {
+                const c = await connect(toolCwd());
+                if (!c.ok) return `🧠 Memória: OFFLINE — ${c.reason}. Rode memory_setup ou aponte um servidor pelo memory_dashboard.`;
+                return formatDoctor(await runDoctor({ url: c.url, client: c.client, projectId: c.projectId }));
+            },
+        },
+
+        {
             name: "memory_dashboard",
             description:
                 "Abre o painel visual da memória no canvas lateral: saúde do daemon, escopo do projeto (com a " +
-                "escada de resolução do project_id), documentos recentes, skills e telemetria de recall. Só leitura.",
+                "escada de resolução do project_id), documentos recentes, skills e busca escopada. Só leitura.",
             parameters: { type: "object", properties: {}, additionalProperties: false },
             handler: async () => {
                 if (!hostSession || !dashboard) return "Painel indisponível nesta sessão (host não conectado).";
@@ -453,6 +565,7 @@ export const tools = [
                 properties: {
                     query: { type: "string", description: "O que buscar" },
                     topK: { type: "integer", description: "Máximo de resultados (padrão 5)" },
+                    type: { type: "string", description: "Só documentos deste tipo (ex.: skill, decision). Sem isso, todos os tipos." },
                 },
                 required: ["query"],
                 additionalProperties: false,
@@ -463,7 +576,7 @@ export const tools = [
                 if (!c.projectId) return buildScopeAlert(c.workdir);
                 let r;
                 try {
-                    r = await c.client.search(String(args.query || ""), { topK: args.topK || 5, metadata: { project_id: c.projectId } });
+                    r = await c.client.search(String(args.query || ""), { topK: args.topK || 5, metadata: { project_id: c.projectId, ...(args.type ? { type: String(args.type) } : {}) } });
                 } catch (e) {
                     return "Erro na busca: " + (e?.message || e);
                 }
@@ -506,18 +619,16 @@ export const tools = [
                 required: ["documentId"],
                 additionalProperties: false,
             },
-            handler: async (args, invocation) => {
+            handler: async (args) => {
                 const c = await connect(toolCwd());
                 if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
                 let d;
                 try {
-                    d = await c.client.getDocument(String(args.documentId || ""));
+                    d = await ownDocument(c.client, c.projectId, String(args.documentId || ""));
                 } catch (e) {
-                    return "Documento não encontrado ou erro: " + (e?.message || e);
+                    return "Documento não encontrado ou recusado: " + (e?.message || e);
                 }
-                if (!d) return "Documento não encontrado.";
-                // P0: registra o FETCH (para correlacionar com o ponteiro injetado no recall).
-                recordFetch({ sessionId: invocation?.sessionId, projectId: c.projectId, id: String(args.documentId || "") });
                 const meta = d.metadata ? JSON.stringify(d.metadata) : "{}";
                 return `[${d.id}]\nmetadata: ${meta}\n\n${d.content || ""}`;
             },
@@ -607,7 +718,8 @@ export const tools = [
 
                 // Modo batch: array de documentos
                 if (Array.isArray(args.documents) && args.documents.length > 0) {
-                    const docs = args.documents.slice(0, 20); // limita a 20
+                    if (args.documents.length > MAX_BATCH_DOCUMENTS) return `Lote recusado: recebi ${args.documents.length} documentos e o máximo por chamada é ${MAX_BATCH_DOCUMENTS}. Divida em lotes menores; nada foi gravado.`;
+                    const docs = args.documents;
                     const batchDocs = docs.map((d) => {
                         const content = String(d.content || "").trim();
                         const extra = { type: d.type || "knowledge", source: "copilot" };
@@ -617,14 +729,18 @@ export const tools = [
                     }).filter((d) => d.content); // remove vazios
 
                     if (!batchDocs.length) return "Nenhum documento válido no batch.";
-                    if (batchDocs.length === 1) {
+                    const foreign = await foreignIdRefusal(c, batchDocs.map((d) => d.documentId));
+                    if (foreign) return foreign;
+                    if (batchDocs.length === 1 || !c.client.supports("batch") && c.client.capabilities.known) {
+                        if (batchDocs.length > 1) return saveIndividually(c, batchDocs);
                         // Fallback para 1 doc: usa save individual
                         const doc = batchDocs[0];
                         try {
-                            const res = await c.client.save(doc.content, doc.metadata, { documentId: doc.documentId });
+                            const idDropped = documentIdUnsupported(c, doc.documentId);
+                            const res = await c.client.save(doc.content, doc.metadata, { documentId: idDropped ? undefined : doc.documentId });
                             const id = (res && (res.id || res.documentId)) || doc.documentId || "?";
-                            const upsert = doc.documentId ? " · upsert idempotente" : "";
-                            return `Documento tratado salvo (${c.projectId}) · id=${id}${upsert} · type=${doc.metadata.type}`;
+                            const upsert = doc.documentId && !idDropped ? " · upsert idempotente" : "";
+                            return `Documento tratado salvo (${c.projectId}) · id=${id}${upsert} · type=${doc.metadata.type}${idDropped ? idDroppedNote(c) : ""}`;
                         } catch (e) {
                             return "Erro ao salvar: " + (e?.message || e);
                         }
@@ -648,15 +764,18 @@ export const tools = [
                 const extra = { type: args.type || "knowledge", source: "copilot" };
                 if (Array.isArray(args.tags) && args.tags.length) extra.tags = args.tags;
                 const metadata = scopedMeta(c, extra);
+                const foreign = await foreignIdRefusal(c, [args.documentId]);
+                if (foreign) return foreign;
+                const idDropped = documentIdUnsupported(c, args.documentId);
                 let res;
                 try {
-                    res = await c.client.save(content, metadata, { documentId: args.documentId });
+                    res = await c.client.save(content, metadata, { documentId: idDropped ? undefined : args.documentId });
                 } catch (e) {
                     return "Erro ao salvar: " + (e?.message || e);
                 }
                 const id = (res && (res.id || res.documentId)) || args.documentId || "?";
-                const upsert = args.documentId ? " · upsert idempotente" : "";
-                return `Documento tratado salvo (${c.projectId}) · id=${id}${upsert} · type=${metadata.type}`;
+                const upsert = args.documentId && !idDropped ? " · upsert idempotente" : "";
+                return `Documento tratado salvo (${c.projectId}) · id=${id}${upsert} · type=${metadata.type}${idDropped ? idDroppedNote(c) : ""}`;
             },
         },
 
@@ -799,14 +918,15 @@ export const tools = [
             handler: async (args) => {
                 const c = await connect(toolCwd());
                 if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
                 let doc;
                 try {
-                    doc = await c.client.getDocument(String(args.documentId || ""));
+                    doc = await ownDocument(c.client, c.projectId, String(args.documentId || ""));
                 } catch (e) {
-                    return "Skill não encontrada: " + (e?.message || e);
+                    return "Skill não encontrada ou recusada: " + (e?.message || e);
                 }
-                if (!doc) return "Skill não encontrada.";
                 const md = doc.metadata || {};
+                if (md.status === FORGOTTEN) return `Documento [${args.documentId}] está esquecido; restaure-o com memory_restore antes de promover.`;
                 if (md.type !== TYPE_CANDIDATE) return `Documento [${args.documentId}] não é uma skill candidate (type=${md.type}). Nada a promover.`;
                 const upserts = { type: TYPE_ACTIVE, status: "active", confidence: "medium", promoted_at: new Date().toISOString() };
                 // Lifecycle (ADR-016, servidor ≥2.19.0): PATCH metadata-only — NÃO re-chunka/re-embeda.
@@ -837,20 +957,22 @@ export const tools = [
             handler: async (args) => {
                 const c = await connect(toolCwd());
                 if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
-                // Guardrail: auto-capture nunca remove conteúdo humano/curado.
+                if (!c.projectId) return buildScopeAlert(c.workdir);
                 try {
-                    const doc = await c.client.getDocument(String(args.documentId || ""));
-                    const src = doc && doc.metadata ? doc.metadata.source : null;
-                    if (src && src !== "copilot-autoskill" && src !== "copilot" && src !== "copilot-curator") {
-                        return `Recusado: [${args.documentId}] tem source="${src}" (curado por humano/outra fonte). Auto-capture não remove conteúdo humano.`;
+                    const doc = await ownDocument(c.client, c.projectId, String(args.documentId || ""));
+                    if (humanSource(doc)) {
+                        return `Recusado: [${args.documentId}] tem source="${doc.metadata.source}" (curado por humano/outra fonte). Auto-capture não remove conteúdo humano.`;
                     }
-                } catch { /* se não achar, o feedback abaixo retorna erro claro */ }
+                } catch (e) {
+                    return "Recusado: " + (e?.message || e);
+                }
                 // Lifecycle (ADR-016, servidor ≥2.19.0): verdict=wrong → sai do recall (hard-filter),
                 // PRESERVANDO os bytes (auditável/reversível). Provado ao vivo: some do search e do
                 // compose, GET continua retornando o content. Sem fallback destrutivo (DELETE apagaria
                 // os bytes, violando o invariante ADR-007/008).
                 try {
                     await c.client.feedback(String(args.documentId || ""), "wrong", { reason: args.reason || "invalidada pelo agente" });
+                    await c.client.patchMetadata(String(args.documentId || ""), { status: FORGOTTEN });
                 } catch (e) {
                     return `Erro ao invalidar [${args.documentId}]: ${e?.message || e}. A invalidação usa POST /documents/{id}/feedback (lifecycle, ADR-016) — requer o servidor native-java 2.19.0+ (e o feedback habilitado). Atualize o servidor.`;
                 }
@@ -879,10 +1001,174 @@ export const tools = [
                             const st = (d.metadata && d.metadata.status) || (t === TYPE_ACTIVE ? "active" : "candidate");
                             out.push(`- [${d.id}] ${nm} · ${st}`);
                         }
-                    } catch { /* ignora tipo sem resultados */ }
+                    } catch (e) {
+                        return `Erro ao listar as skills (${t}) do projeto ${c.projectId}: ${e?.message || e}`;
+                    }
                 }
                 if (!out.length) return `Sem skills no projeto (${c.projectId}).`;
                 return `Skills do projeto (${c.projectId}):\n` + out.join("\n");
+            },
+        },
+
+        {
+            name: "memory_restore",
+            description: "Traz de volta um documento esquecido ou invalidado do projeto aberto: grava os bytes preservados como documento novo, sem a marca de esquecido, e devolve o novo id (skill ativa volta como candidate; cada esquecido restaura uma vez).",
+            parameters: {
+                type: "object",
+                properties: { documentId: { type: "string", description: "Id do documento esquecido" } },
+                required: ["documentId"],
+                additionalProperties: false,
+            },
+            handler: async (args) => {
+                const c = await connect(toolCwd());
+                if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
+                try {
+                    const r = await restoreDocument(c.client, c.projectId, String(args.documentId || ""));
+                    return `Restaurado [${r.restoredFrom}] como documento novo [${r.id}]; o esquecido continua marcado.`;
+                } catch (e) {
+                    return "Erro ao restaurar: " + (e?.message || e);
+                }
+            },
+        },
+
+        {
+            name: "memory_forget",
+            description:
+                "Esquece um documento da memória do projeto aberto. Padrão: marca como errado (sai do recall, os bytes ficam); " +
+                "com hardDelete apaga de vez, mas isso só funciona se o usuário ligou COPILOT_MEMORY_ALLOW_HARD_DELETE=1 no ambiente. Só age em documento do próprio projeto.",
+            parameters: {
+                type: "object",
+                properties: {
+                    documentId: { type: "string", description: "Id do documento" },
+                    reason: { type: "string", description: "Motivo (opcional)" },
+                    hardDelete: { type: "boolean", description: "true = apagar definitivamente (irreversível); só vale para documento já esquecido e exige confirmHardDelete; documento de origem humana nunca é apagado de vez" },
+                    confirmHardDelete: { type: "string", description: "Com hardDelete: o código de uso único que a própria ferramenta devolve na primeira chamada; mostre o documento ao usuário e repita a chamada com o código só depois do OK explícito dele (a barreira real é a variável de ambiente, que só o usuário define)" },
+                },
+                required: ["documentId"],
+                additionalProperties: false,
+            },
+            handler: async (args) => {
+                const c = await connect(toolCwd());
+                if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
+                try {
+                    const r = await forgetDocument(c.client, c.projectId, String(args.documentId || ""), { reason: args.reason, hardDelete: args.hardDelete === true, confirmHardDelete: args.confirmHardDelete });
+                    return r.mode === "delete" ? `Apagado [${r.id}] (definitivo).` : `Esquecido [${r.id}] (marcado como errado: sai do recall, bytes preservados). Para trazer de volta use memory_restore com este id.`;
+                } catch (e) {
+                    return "Erro ao esquecer: " + (e?.message || e);
+                }
+            },
+        },
+
+        {
+            name: "memory_why",
+            description:
+                "Mostra o que o recall automático injetou no último prompt (itens e ids), para o usuário conferir por que o agente " +
+                "respondeu assim. Com forget=<id> esquece um item errado (mesmo caminho do memory_forget). Só vale para esta sessão.",
+            parameters: {
+                type: "object",
+                properties: { forget: { type: "string", description: "Id de um item do recall para esquecer (opcional)" } },
+                additionalProperties: false,
+            },
+            handler: async (args) => {
+                if (args.forget) {
+                    const c = await connect(toolCwd());
+                    if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                    if (!c.projectId) return buildScopeAlert(c.workdir);
+                    try {
+                        const r = await forgetDocument(c.client, c.projectId, String(args.forget), { reason: "esquecida a partir do recall injetado" });
+                        return `Esquecido [${r.id}] (marcado como errado: sai do recall, bytes preservados).`;
+                    } catch (e) {
+                        return "Erro ao esquecer: " + (e?.message || e);
+                    }
+                }
+                if (!lastInjectedRecall) return "Nenhum recall foi injetado nesta sessão ainda.";
+                return `Recall injetado às ${lastInjectedRecall.at} (projeto ${lastInjectedRecall.projectId ?? "—"}):\n\n${lastInjectedRecall.text}\n\nPara tirar um item errado: memory_why com forget=<id>.`;
+            },
+        },
+
+        {
+            name: "memory_export",
+            description: "Exporta toda a memória do projeto aberto para um arquivo JSON (backup/migração). Só leitura no servidor.",
+            parameters: {
+                type: "object",
+                properties: {
+                    path: { type: "string", description: "Caminho do arquivo .json de destino (não pode já existir)" },
+                    overwrite: { type: "boolean", description: "true = sobrescrever um arquivo existente" },
+                },
+                required: ["path"],
+                additionalProperties: false,
+            },
+            handler: async (args) => {
+                const c = await connect(toolCwd());
+                if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
+                try {
+                    const r = await exportProject(c.client, c.projectId, projectPath(c, args.path), { overwrite: args.overwrite === true });
+                    return `Exportei ${r.count} documento(s) de ${c.projectId} para ${r.path}.`;
+                } catch (e) {
+                    return "Erro ao exportar: " + (e?.message || e);
+                }
+            },
+        },
+
+        {
+            name: "memory_import",
+            description:
+                "Importa documentos de um arquivo gerado por memory_export (.json) ou o JSONL de memórias do Copilot CLI (.jsonl) para o projeto aberto (o project_id é sempre o do " +
+                "projeto atual). Usa lote quando o servidor suporta. Reimportar no mesmo projeto de origem é idempotente (servidor 2.33+); em outro projeto cria documentos novos. " +
+                "No JSONL, memórias de escopo de usuário são ignoradas e avisadas.",
+            parameters: {
+                type: "object",
+                properties: {
+                    path: { type: "string", description: "Caminho do arquivo .json exportado ou .jsonl do Copilot CLI" },
+                    dryRun: { type: "boolean", description: "true = só conta o que seria importado, sem gravar" },
+                },
+                required: ["path"],
+                additionalProperties: false,
+            },
+            handler: async (args) => {
+                const c = await connect(toolCwd());
+                if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
+                try {
+                    const r = await importProject(c.client, c.projectId, projectPath(c, args.path), { dryRun: args.dryRun === true });
+                    if (r.dryRun) return `Simulação para ${c.projectId}: ${r.importable} importável(is), ${r.failed} ignorada(s)${r.errors.length ? " · " + r.errors.join(" | ") : ""}. Nada foi gravado.`;
+                    return `Importei para ${c.projectId}: ${r.succeeded} sucesso(s), ${r.failed} falha(s)${r.errors.length ? " · " + r.errors.slice(0, 4).join(" | ") : ""}.`;
+                } catch (e) {
+                    return "Erro ao importar: " + (e?.message || e);
+                }
+            },
+        },
+
+        {
+            name: "memory_export_agents_md",
+            description:
+                "Gera um AGENTS.md com as skills ativas do projeto aberto, para outros agentes (Claude Code, Cursor...) lerem no mesmo " +
+                "repo. Não sobrescreve um AGENTS.md existente sem overwrite:true (o arquivo costuma ir para o git).",
+            parameters: {
+                type: "object",
+                properties: {
+                    path: { type: "string", description: "Destino (padrão: AGENTS.md na raiz do workspace)" },
+                    overwrite: { type: "boolean", description: "true = sobrescrever um arquivo existente" },
+                },
+                additionalProperties: false,
+            },
+            handler: async (args) => {
+                const c = await connect(toolCwd());
+                if (!c.ok) return `🧠 Memória offline: ${c.reason}`;
+                if (!c.projectId) return buildScopeAlert(c.workdir);
+                try {
+                    const { join } = await import("node:path");
+                    const target = projectPath(c, args.path ? String(args.path) : join(c.workdir, "AGENTS.md"));
+                    const skills = (await listAllDocuments(c.client, c.projectId, { type: TYPE_ACTIVE })).filter((d) => d.metadata?.status !== FORGOTTEN);
+                    if (!skills.length) return `Sem skills ativas em ${c.projectId}: nada a exportar.`;
+                    await writeAgentsMd(target, renderAgentsMd(c.projectId, skills), { overwrite: args.overwrite === true });
+                    return `AGENTS.md gerado com ${skills.length} skill(s) em ${target}.`;
+                } catch (e) {
+                    return "Erro ao gerar o AGENTS.md: " + (e?.message || e);
+                }
             },
         },
 
@@ -926,14 +1212,11 @@ export const tools = [
                     // status
                     const st = gateStatus(repo);
                     const pol = readPolicies();
-                    let shadow = null;
-                    try { shadow = summarizeShadow(); } catch { /* ignore */ }
                     return [
                         `🚧 Gate: ${st.enabled ? "LIGADO" : "desligado"} (repo: ${repo})`,
                         `hooks.json: ${st.hooksJson}`,
                         `script: ${st.hookScript}${st.scriptExists ? "" : " ⚠️ NÃO ENCONTRADO"}`,
                         `policies (${pol.length}): ${pol.map((p) => `${p.gate_id}(${p.enforcement}/${p.decision || "-"})`).join(", ") || "(nenhuma — rode enable p/ semear)"}`,
-                        shadow ? `observações: ${shadow.total} · por decisão: ${JSON.stringify(shadow.byOp)} · latência p95 ${shadow.latencyMs.p95}ms` : "",
                     ].filter(Boolean).join("\n");
                 } catch (e) {
                     return "Erro no gate: " + (e?.message || e);
@@ -998,6 +1281,7 @@ export const tools = [
 function contextWithIngestNote(r, scaffoldBlock = null) {
     const note = ingestionCapabilityNote(r && r.features);
     const parts = [];
+    if (r && r.notice) parts.push(r.notice);
     if (scaffoldBlock) parts.push(scaffoldBlock);
     if (note) parts.push(note);
     if (r && r.text) parts.push(r.text);
@@ -1013,10 +1297,16 @@ export const hooks = {
             // do ar), computa um aviso ACIONÁVEL para injeção — o download só acontece por AÇÃO EXPLÍCITA
             // do usuário (botão "Provisionar local" no canvas, ou a tool memory_setup). Nunca provisiona só.
             let serverBlock = null;
+            let serverDown = false;
             if (!serverAlerted) {
                 serverAlerted = true;
-                try { const sg = await serverGate(); if (sg.alert) serverBlock = sg.alert; } catch { /* fail-open */ }
+                try {
+                    const sg = await serverGate();
+                    if (sg.alert) { serverBlock = sg.alert; serverDown = !sg.usable; }
+                } catch { /* fail-open */ }
             }
+            const restartNote = supervisor.consumeNote();
+            if (restartNote) serverBlock = serverBlock ? serverBlock + "\n\n" + restartNote : restartNote;
             // Curadoria de aprendizado (o distiller) em BACKGROUND, 1× por processo. Um agente curador lê os
             // checkpoints já curados + os turnos vivos e destila lições (técnicas E comportamentais),
             // salvando-as escopadas no projeto. Incremental via ledger (não recura). Delay curto para não
@@ -1045,8 +1335,8 @@ export const hooks = {
             }
             // Sem servidor usável → injeta o aviso e PARA (recall/scaffold não fazem sentido sem servidor;
             // o aviso manda o agente abrir o memory_dashboard p/ apontar o server OU autorizar o download).
-            if (serverBlock) return { additionalContext: serverBlock };
-            if (!recallEnabled()) return;
+            if (serverDown) return { additionalContext: serverBlock };
+            if (!recallEnabled()) return serverBlock ? { additionalContext: serverBlock } : undefined;
             // Nudge asked-once de scaffold: se o escopo é FRÁGIL (path/nome) e eu ainda não perguntei
             // neste workspace, injeto UMA vez a guia p/ criar o .memory/project.json e marco "asked"
             // (nas próximas, silêncio — X de zero). Não força; a criação é decisão do agente/usuário.
@@ -1058,16 +1348,29 @@ export const hooks = {
                     markAsked(wd, "asked");
                 }
             } catch { /* best-effort, nunca derruba a sessão */ }
+            const preamble = [serverBlock, scaffoldBlock].filter(Boolean).join("\n\n") || null;
             try {
                 const r = await recallBlock(input.workingDirectory, OPEN_QUERY, { minScore: 0.5 });
-                if (r && r.text) {
-                    recordRecall({ sessionId: input.sessionId, projectId: r.projectId, source: r.source, pointerIds: r.pointerIds, count: r.count });
-                    return { additionalContext: contextWithIngestNote(r, scaffoldBlock) };
-                }
+                if (r && r.text) return { additionalContext: contextWithIngestNote(r, preamble) };
                 const note = ingestionCapabilityNote(r && r.features);
-                if (note) return { additionalContext: contextWithIngestNote(r, scaffoldBlock) };
+                if (note || (r && r.notice)) return { additionalContext: contextWithIngestNote(r, preamble) };
             } catch { /* hook nunca derruba a sessão */ }
-            if (scaffoldBlock) return { additionalContext: scaffoldBlock };
+            if (preamble) return { additionalContext: preamble };
+        },
+
+        /**
+         * Hook onSubagentStart: o recall do projeto entra no prompt inicial do subagente; a consulta vem do papel dele.
+         * Technical doc: docs/scope/technical/_root.md#extension.mjs::hooks.onSubagentStart
+         */
+        onSubagentStart: async (input) => {
+            rememberCwd(input.workingDirectory);
+            if (!recallEnabled()) return;
+            const q = [input.agentDisplayName || input.agentName, input.agentDescription].filter(Boolean).join(": ").trim();
+            if (q.length < 12) return;
+            try {
+                const r = await recallBlock(input.workingDirectory, q, {}, { track: false });
+                if (r && r.text) return { additionalContext: r.text };
+            } catch { /* hook nunca derruba a sessão */ }
         },
 
         // A cada prompt: recall relevante ao que o usuário pediu (RAG por turno).
@@ -1081,12 +1384,9 @@ export const hooks = {
                 // Curadoria por TURNOS (modo ingestão client-side, features.ingestion=false): dispara em
                 // background a consolidação dos turnos vivos a cada X prompts — NÃO a cada stop.
                 maybeCureByTurns(input, r && r.features);
-                if (r && r.text) {
-                    recordRecall({ sessionId: input.sessionId, projectId: r.projectId, source: r.source, pointerIds: r.pointerIds, count: r.count });
-                    return { additionalContext: contextWithIngestNote(r) };
-                }
+                if (r && r.text) return { additionalContext: contextWithIngestNote(r) };
                 const note = ingestionCapabilityNote(r && r.features);
-                if (note) return { additionalContext: note };
+                if (note || (r && r.notice)) return { additionalContext: contextWithIngestNote(r) };
             } catch { /* hook nunca derruba a sessão */ }
         },
 };
@@ -1104,7 +1404,7 @@ if (!process.env.COPILOT_MEMORY_SMOKE) {
     const memoryCanvas = createCanvas({
         id: DASHBOARD_CANVAS_ID,
         displayName: "Memory",
-        description: "Painel da memória do projeto: saúde do daemon, escopo, documentos, skills e telemetria de recall.",
+        description: "Painel da memória do projeto: saúde do daemon, escopo, documentos, skills e busca escopada.",
         open: async () => {
             await dashboard.ensureServer();
             return { title: DASHBOARD_TITLE, url: dashboard.url };
@@ -1113,15 +1413,4 @@ if (!process.env.COPILOT_MEMORY_SMOKE) {
     const session = await joinSession({ tools, canvases: [memoryCanvas], hooks });
     hostSession = session;
     session.log?.("copilot-memory ativo — discovery + auto-provisionamento + recall two-tier + painel + tools de memória, skill e destilação.");
-    // Self-review G0 (detect-only): observa a resposta final do agente e MEDE quando um revisor
-    // externo acenderia (opt-in por ~/.copilot-memory/selfreview.json; default off). Nunca bloqueia
-    // nem injeta. O 1º log "fire" prova ao vivo que session.on("assistant.message") dispara no joinSession.
-    try {
-        armSelfReview(session, {
-            sessionId: SELF_SESSION_ID,
-            workingDirectory: toolCwd(),
-            connect,
-            log: (m) => { try { session.log?.("[selfreview] " + m); } catch { /* ignore */ } },
-        });
-    } catch { /* self-review nunca derruba a sessão */ }
 }

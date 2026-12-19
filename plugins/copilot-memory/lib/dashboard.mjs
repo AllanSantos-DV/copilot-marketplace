@@ -1,17 +1,16 @@
 // Painel de memória (canvas) — SERVER + snapshot, SEM dependência do SDK (testável em smoke/CI).
 // A extensão registra o canvas com createCanvas() DENTRO do guard do host (onde o SDK já é importado
 // dinamicamente); aqui só servimos o HTML + os endpoints JSON e compomos o snapshot lendo o daemon
-// e a telemetria local. Cliente-puro: nunca sobe o servidor (exceto quando o usuário clica em
+// e o estado local. Cliente-puro: nunca sobe o servidor (exceto quando o usuário clica em
 // "Provisionar", que delega a provision.ensureServer — o mesmo caminho consentido do memory_setup).
 import { createServer } from "node:http";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { discover, resolveDaemon, health } from "./daemon.mjs";
-import { readConfig, saveDaemonUrl, clearDaemonUrl, configuredDaemonUrl } from "./daemonConfig.mjs";
+import { readConfig, saveDaemonUrl, clearDaemonUrl, configuredDaemonUrl, saveRecallEnabled, recallEnabled } from "./daemonConfig.mjs";
 import { MemoryClient } from "./client.mjs";
 import { tryResolveProjectId, projectIdStrength, isFragileScope, resolveFallbackProjectId, fallbackStrength } from "./projectId.mjs";
 import { projectConfigPath, loadProjectConfig } from "./projectConfig.mjs";
-import { consumptionLogPath } from "./consumption.mjs";
 import { TYPE_ACTIVE, TYPE_CANDIDATE } from "./skill.mjs";
 import { stateDir } from "./paths.mjs";
 
@@ -34,7 +33,7 @@ const clampText = (s, n) => {
     return s.length > n ? s.slice(0, n - 1) + "…" : s;
 };
 
-// Diretório de estado local (mesma convenção da telemetria) + porta preferida do painel, persistida
+// Diretório de estado local + porta preferida do painel, persistida
 // para sobreviver a reloads (ver ensureServer). Tudo best-effort: falha silenciosa → porta efêmera.
 function portFile() {
     return join(stateDir(), "dashboard-port.json");
@@ -55,36 +54,19 @@ function writePreferredPort(port) {
     } catch { /* best-effort */ }
 }
 
-// Telemetria de consumo (consumption.jsonl) → agregados escopados ao projeto. Best-effort: arquivo
-// ausente/corrompido → zeros. Correlaciona ponteiros injetados (recall) com buscas de corpo (fetch).
-function readTelemetry(projectId) {
-    const out = { recalls: 0, pointersInjected: 0, fetches: 0, hitRate: null, lastRecallAt: null };
-    let raw;
-    try { raw = readFileSync(consumptionLogPath(), "utf8"); } catch { return out; }
-    const injected = new Set();
-    const fetched = new Set();
-    for (const line of raw.split("\n")) {
-        if (!line.trim()) continue;
-        let r;
-        try { r = JSON.parse(line); } catch { continue; }
-        if (projectId && r.projectId && r.projectId !== projectId) continue; // escopa ao projeto aberto
-        if (r.kind === "recall") {
-            out.recalls++;
-            const ids = Array.isArray(r.pointerIds) ? r.pointerIds : [];
-            for (const id of ids) injected.add(id);
-            if (r.ts && (!out.lastRecallAt || r.ts > out.lastRecallAt)) out.lastRecallAt = r.ts;
-        } else if (r.kind === "fetch") {
-            out.fetches++;
-            if (r.id) fetched.add(r.id);
-        }
-    }
-    out.pointersInjected = injected.size;
-    if (injected.size) {
-        let hit = 0;
-        for (const id of injected) if (fetched.has(id)) hit++;
-        out.hitRate = hit / injected.size;
-    }
-    return out;
+/**
+ * O painel só atende a própria página: Host de loopback (bloqueia DNS rebinding) e, quando o navegador
+ * manda Origin, o mesmo host (bloqueia requisição cruzada de outro site).
+ * @param {{headers?: Record<string, string|undefined>}} req
+ * @returns {boolean}
+ * Technical doc: docs/scope/technical/lib.md#lib/dashboard.mjs::isLocalRequest
+ */
+function isLocalRequest(req) {
+    const host = String(req.headers?.host || "");
+    if (!/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host)) return false;
+    const origin = req.headers?.origin;
+    if (!origin) return true;
+    try { return new URL(origin).host === host; } catch { return false; }
 }
 
 export class MemoryDashboard {
@@ -107,10 +89,10 @@ export class MemoryDashboard {
             scope: { projectId: null, strength: "none", fragile: true, hasConfig: false, configPath: null, workdir },
             recent: [],
             skills: { active: [], candidate: [] },
-            telemetry: { recalls: 0, pointersInjected: 0, fetches: 0, hitRate: null, lastRecallAt: null },
             staleScope: null,
             canProvision: !!this._provision,
             server: { configuredUrl: null, envOverride: false, source: "none", online: false },
+            recall: { enabled: recallEnabled(), envOverride: process.env.COPILOT_MEMORY_DISABLE === "1" },
         };
 
         // Estado do SERVIDOR de memória (config + origem) — para a seção "Servidor de memória" da UI.
@@ -132,9 +114,6 @@ export class MemoryDashboard {
             snap.scope.configPath = projectConfigPath(workdir);
             snap.scope.hasConfig = !!loadProjectConfig(workdir);
         } catch { /* mantém defaults */ }
-
-        // Telemetria (local, independe do daemon).
-        try { snap.telemetry = readTelemetry(snap.scope.projectId); } catch { /* zeros */ }
 
         // Daemon + dados escopados.
         let info = null;
@@ -286,6 +265,11 @@ export class MemoryDashboard {
 
     async _route(req, res) {
         const u = new URL(req.url, "http://x");
+        if (!isLocalRequest(req)) {
+            res.statusCode = 403;
+            res.end("origem não permitida");
+            return;
+        }
         if (req.method === "GET" && u.pathname === "/") {
             res.setHeader("Content-Type", "text/html; charset=utf-8");
             res.end(PAGE_HTML);
@@ -309,6 +293,15 @@ export class MemoryDashboard {
             res.end(JSON.stringify(out));
             return;
         }
+        if (req.method === "POST" && u.pathname === "/api/recall") {
+            let body = "";
+            await new Promise((resolve) => { req.on("data", (c) => { body += c; }); req.on("end", resolve); });
+            let parsed = {};
+            try { parsed = JSON.parse(body || "{}"); } catch { parsed = {}; }
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify(saveRecallEnabled(parsed && parsed.enabled)));
+            return;
+        }
         if (req.method === "GET" && u.pathname === "/api/config") {
             res.setHeader("Content-Type", "application/json");
             res.end(JSON.stringify(this.getServerConfig()));
@@ -326,7 +319,9 @@ export class MemoryDashboard {
             } else {
                 let parsed, bad = false;
                 try { parsed = JSON.parse(trimmed); } catch { bad = true; }
-                if (bad || typeof parsed !== "object" || parsed === null) {
+                const removal = !bad && parsed && typeof parsed === "object" && !Array.isArray(parsed) && (!Object.keys(parsed).length || parsed.url === "");
+                const save = !bad && parsed && typeof parsed === "object" && !Array.isArray(parsed) && typeof parsed.url === "string" && parsed.url !== "";
+                if (!removal && !save) {
                     out = { ok: false, error: "corpo inválido — envie JSON { url } ou { } para remover." };
                 } else {
                     out = await this.saveServerConfig(parsed.url);
@@ -342,74 +337,77 @@ export class MemoryDashboard {
 }
 
 // ── Página (assinatura visual: a ESCADA DE ESCOPO — o resolver é literalmente uma escada) ──────────
-// Paleta consistente com a vitrine do plugin: fundo grafite, coral = marca/comando, verde = saudável,
-// âmbar = frágil/degradado, vermelho = offline. Tipografia mono-forward (memória = registros).
+// Tokens do preset "painel-escuro" do Smart Design: azul = marca/comando, verde = saudável, âmbar = frágil/degradado,
+// vermelho = offline. Tipografia mono-forward (memória = registros).
 const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>Memory</title>
 <style>
   :root{
     color-scheme:dark;
-    --bg:#0b0f14; --panel:#12181f; --panel2:#0e141b; --line:#232c37; --line2:#2e3a48;
-    --tx:#e6edf3; --mut:#8b98a9; --coral:#ff7b72; --mint:#3fb950; --amber:#d29922; --red:#f85149; --blue:#58a6ff;
-    --mono:ui-monospace,"Cascadia Code","IBM Plex Mono","JetBrains Mono",Menlo,monospace;
+    --color-bg:#0f1115; --color-surface:#171a21; --color-surface-alt:#1f232c; --color-text:#e8eaf0; --color-text-muted:#a3a9b8;
+    --color-accent:#6ea8ff; --color-on-accent:#0a1224; --color-border:#2c313c; --color-danger:#ff7b7b; --color-success:#5fd38d; --color-warning:#f5c451;
+    --font-mono:'Cascadia Mono',Consolas,monospace;
+    --font-size-sm:12px; --font-size-md:14px; --font-size-lg:17px; --font-size-xl:22px;
+    --font-weight-regular:400; --font-weight-semibold:600; --font-weight-bold:700;
+    --line-height-normal:1.5;
+    --space-xs:3px; --space-sm:7px; --space-md:10px; --space-lg:14px; --space-xl:20px; --space-xxl:27px;
+    --radius-sm:4px; --radius-md:6px; --radius-lg:10px;
+    --motion-duration-fast:0.12s;
   }
   *{box-sizing:border-box}
-  body{margin:0;padding:0;background:var(--bg);color:var(--tx);font-family:var(--mono);font-size:13px;line-height:1.5}
-  .wrap{padding:14px 14px 40px;max-width:640px;margin:0 auto}
-  header{display:flex;align-items:center;gap:10px;margin-bottom:14px}
-  .brand{font-weight:700;font-size:14px;letter-spacing:.3px}
-  .brand b{color:var(--coral)}
-  .pill{margin-left:auto;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;border:1px solid var(--line2);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.6px}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}
-  .pill.on{border-color:#1f5d33;color:var(--mint)} .pill.on .dot{background:var(--mint);box-shadow:0 0 8px #3fb95088}
-  .pill.deg{border-color:#6b5316;color:var(--amber)} .pill.deg .dot{background:var(--amber)}
-  .pill.off{border-color:#6e2b28;color:var(--red)} .pill.off .dot{background:var(--red)}
-  .meta{color:var(--mut);font-size:11px;margin:-8px 0 16px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px 14px;margin-bottom:12px}
-  .card h2{margin:0 0 10px;font-size:11px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;color:var(--mut)}
-  .pid{color:var(--coral);font-weight:600;word-break:break-all}
-  /* escada de escopo */
-  .ladder{display:flex;flex-direction:column;gap:1px;margin-top:4px}
-  .rung{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:7px;border:1px solid transparent;color:var(--mut)}
-  .rung .rk{width:74px;flex:0 0 auto;font-size:11px;letter-spacing:.4px;text-transform:uppercase}
-  .rung .rd{font-size:11px;color:#6b7686}
-  .rung.past{opacity:.45;text-decoration:line-through}
-  .rung.active{background:var(--panel2);border-color:var(--line2);color:var(--tx)}
-  .rung.active .rk{color:var(--coral)} .rung.active .rd{color:var(--mut)}
-  .rung .mark{margin-left:auto;font-size:11px;color:var(--mint)}
-  .warn{margin-top:10px;background:#1c1608;border:1px solid #5c4611;border-radius:9px;padding:10px 12px;color:#e8cf94;font-size:12px}
-  .warn b{color:var(--amber)}
-  .banner{margin:12px 0 4px;border-radius:10px;padding:11px 13px;font-size:12.5px;line-height:1.5}
-  .banner.off{background:#2a0f0e;border:1px solid #7a2f2b;color:#ffb3ad;box-shadow:0 0 0 1px #7a2f2b33}
-  .banner.off b{color:#ff726b}
-  .banner code{background:#00000033;padding:1px 5px;border-radius:5px}
-  details{margin-top:8px} summary{cursor:pointer;color:var(--blue);font-size:12px}
-  pre{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;font-size:11px;color:#c9d4e0;margin:8px 0 0}
-  /* telemetria */
-  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-  .stat{background:var(--panel2);border:1px solid var(--line);border-radius:9px;padding:9px 10px;text-align:center}
-  .stat .n{font-size:19px;font-weight:700;color:var(--tx)} .stat .l{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.5px;margin-top:2px}
-  .bar{height:6px;border-radius:4px;background:var(--panel2);border:1px solid var(--line);overflow:hidden;margin-top:10px}
-  .bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--coral),var(--mint))}
-  .hint{color:var(--mut);font-size:11px;margin-top:6px}
-  /* listas */
-  ul{list-style:none;margin:0;padding:0} li{padding:7px 0;border-top:1px solid var(--line);font-size:12px}
+  body{margin:0;padding:0;background:var(--color-bg);color:var(--color-text);font-family:var(--font-mono);font-size:var(--font-size-md);line-height:var(--line-height-normal)}
+  .wrap{padding:var(--space-lg) var(--space-lg) var(--space-xxl);max-width:640px;margin:0 auto}
+  header{display:flex;align-items:center;gap:var(--space-md);margin-bottom:var(--space-lg)}
+  .brand{font-weight:var(--font-weight-bold);font-size:var(--font-size-md)}
+  .brand b{color:var(--color-accent)}
+  .pill{margin-left:auto;display:inline-flex;align-items:center;gap:var(--space-sm);padding:var(--space-xs) var(--space-md);border-radius:var(--radius-lg);border:1px solid var(--color-border);font-size:var(--font-size-sm);font-weight:var(--font-weight-semibold);text-transform:uppercase}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--color-text-muted)}
+  .pill.on{border-color:var(--color-success);color:var(--color-success)} .pill.on .dot{background:var(--color-success)}
+  .pill.deg{border-color:var(--color-warning);color:var(--color-warning)} .pill.deg .dot{background:var(--color-warning)}
+  .pill.off{border-color:var(--color-danger);color:var(--color-danger)} .pill.off .dot{background:var(--color-danger)}
+  .meta{color:var(--color-text-muted);font-size:var(--font-size-sm);margin:calc(-1 * var(--space-sm)) 0 var(--space-lg)}
+  .card{background:var(--color-surface);border:1px solid var(--color-border);border-radius:var(--radius-lg);padding:var(--space-lg);margin-bottom:var(--space-lg)}
+  .card h2{margin:0 0 var(--space-md);font-size:var(--font-size-sm);font-weight:var(--font-weight-bold);text-transform:uppercase;color:var(--color-text-muted)}
+  .pid{color:var(--color-accent);font-weight:var(--font-weight-semibold);word-break:break-all}
+  .ladder{display:flex;flex-direction:column;gap:var(--space-xs);margin-top:var(--space-xs)}
+  .rung{display:flex;align-items:center;gap:var(--space-md);padding:var(--space-sm);border-radius:var(--radius-md);border:1px solid transparent;color:var(--color-text-muted)}
+  .rung .rk{width:84px;flex:0 0 auto;font-size:var(--font-size-sm);text-transform:uppercase}
+  .rung .rd{font-size:var(--font-size-sm);color:var(--color-text-muted)}
+  .rung.past{opacity:.6;text-decoration:line-through}
+  .rung.active{background:var(--color-surface-alt);border-color:var(--color-border);color:var(--color-text)}
+  .rung.active .rk{color:var(--color-accent)} .rung.active .rd{color:var(--color-text-muted)}
+  .rung .mark{margin-left:auto;font-size:var(--font-size-sm);color:var(--color-success)}
+  .warn{margin-top:var(--space-md);background:color-mix(in srgb,var(--color-warning) 12%,var(--color-surface));border:1px solid var(--color-warning);border-radius:var(--radius-lg);padding:var(--space-md);color:var(--color-text);font-size:var(--font-size-sm)}
+  .warn b{color:var(--color-warning)}
+  .banner{margin:var(--space-lg) 0 var(--space-xs);border-radius:var(--radius-lg);padding:var(--space-md);font-size:var(--font-size-sm);line-height:var(--line-height-normal)}
+  .banner.off{background:color-mix(in srgb,var(--color-danger) 14%,var(--color-surface));border:1px solid var(--color-danger);color:var(--color-text)}
+  .banner.off b{color:var(--color-danger)}
+  .banner code{background:var(--color-surface-alt);padding:var(--space-xs);border-radius:var(--radius-sm)}
+  details{margin-top:var(--space-md)} summary{cursor:pointer;color:var(--color-accent);font-size:var(--font-size-sm)}
+  pre{background:var(--color-surface-alt);border:1px solid var(--color-border);border-radius:var(--radius-md);padding:var(--space-md);overflow:auto;font-size:var(--font-size-sm);color:var(--color-text);margin:var(--space-md) 0 0}
+  .grid{display:grid;grid-template-columns:repeat(3,1fr);gap:var(--space-md)}
+  .stat{padding:var(--space-md);text-align:center;border-left:1px solid var(--color-border)} .stat:first-child{border-left:0}
+  .stat .n{font-size:var(--font-size-xl);font-weight:var(--font-weight-bold);color:var(--color-text)} .stat .l{font-size:var(--font-size-sm);color:var(--color-text-muted);text-transform:uppercase;margin-top:var(--space-xs)}
+  .bar{height:var(--space-sm);border-radius:var(--radius-sm);background:var(--color-surface-alt);border:1px solid var(--color-border);overflow:hidden;margin-top:var(--space-md)}
+  .bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--color-accent),var(--color-success))}
+  .hint{color:var(--color-text-muted);font-size:var(--font-size-sm);margin-top:var(--space-sm)}
+  ul{list-style:none;margin:0;padding:0} li{padding:var(--space-sm) 0;border-top:1px solid var(--color-border);font-size:var(--font-size-sm)}
   li:first-child{border-top:0}
-  .id{color:#6b7686;font-size:10px} .tag{display:inline-block;padding:1px 7px;border-radius:999px;border:1px solid var(--line2);font-size:10px;color:var(--mut);margin-left:6px}
-  .tag.active{color:var(--mint);border-color:#1f5d33} .tag.candidate{color:var(--amber);border-color:#6b5316}
-  .empty{color:#6b7686;font-style:italic;font-size:12px}
-  /* ações */
-  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:4px}
-  button{cursor:pointer;font-family:var(--mono);font-size:12px;border-radius:8px;border:1px solid var(--line2);background:var(--panel2);color:var(--tx);padding:8px 12px;transition:.12s}
-  button:hover{border-color:var(--coral);color:#fff}
-  button.primary{background:#20301f;border-color:#2f5f2c;color:#c6f0c0} button.primary:hover{background:#274127}
+  .id{color:var(--color-text-muted);font-size:var(--font-size-sm)} .tag{display:inline-block;padding:var(--space-xs) var(--space-sm);border-radius:var(--radius-lg);border:1px solid var(--color-border);font-size:var(--font-size-sm);color:var(--color-text-muted);margin-left:var(--space-sm)}
+  .tag.active{color:var(--color-success);border-color:var(--color-success)} .tag.candidate{color:var(--color-warning);border-color:var(--color-warning)}
+  .empty{color:var(--color-text-muted);font-style:italic;font-size:var(--font-size-sm)}
+  .row{display:flex;gap:var(--space-sm);flex-wrap:wrap;align-items:center;margin-top:var(--space-xs)}
+  button{cursor:pointer;font-family:var(--font-mono);font-size:var(--font-size-sm);border-radius:var(--radius-md);border:1px solid var(--color-border);background:var(--color-surface-alt);color:var(--color-text);padding:var(--space-sm) var(--space-lg);transition:var(--motion-duration-fast)}
+  button:hover{border-color:var(--color-accent);color:var(--color-text)}
+  button:focus-visible,input[type=text]:focus-visible{outline:2px solid var(--color-accent);outline-offset:2px}
+  button.primary{background:var(--color-accent);border-color:var(--color-accent);color:var(--color-on-accent)} button.primary:hover{border-color:var(--color-text)}
   button:disabled{opacity:.5;cursor:default}
-  input[type=text]{flex:1;min-width:140px;font-family:var(--mono);font-size:12px;border-radius:8px;border:1px solid var(--line2);background:#070b10;color:var(--tx);padding:8px 10px}
-  input[type=text]:focus{outline:none;border-color:var(--blue)}
-  .foot{display:flex;align-items:center;gap:10px;color:var(--mut);font-size:11px;margin-top:6px}
+  input[type=text]{flex:1;min-width:140px;font-family:var(--font-mono);font-size:var(--font-size-sm);border-radius:var(--radius-md);border:1px solid var(--color-border);background:var(--color-bg);color:var(--color-text);padding:var(--space-sm) var(--space-md)}
+  input[type=text]:focus{border-color:var(--color-accent)}
+  .foot{display:flex;align-items:center;gap:var(--space-md);color:var(--color-text-muted);font-size:var(--font-size-sm);margin-top:var(--space-sm)}
   .foot .spin{margin-left:auto}
-  a{color:var(--blue)}
+  a{color:var(--color-accent)}
 </style></head>
 <body><div class="wrap">
   <header>
@@ -445,7 +443,6 @@ const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"
       return '<div class="'+cls+'"><span class="rk">'+k+'</span><span class="rd">'+d+'</span>'+mark+'</div>';
     }).join('')+'</div>';
   }
-  function pct(x){ return x==null?'—':Math.round(x*100)+'%'; }
   function when(ts){ if(!ts)return 'nunca'; try{const d=new Date(ts);const s=Math.round((Date.now()-d)/1000);
     if(s<60)return s+'s atrás'; if(s<3600)return Math.round(s/60)+'min atrás'; if(s<86400)return Math.round(s/3600)+'h atrás'; return Math.round(s/86400)+'d atrás';}catch{return ts;} }
 
@@ -496,23 +493,11 @@ const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"
     const st=s.staleScope; if(!st) return '';
     let h='<div class="card"><h2>Escopo obsoleto</h2>';
     h+='<div class="warn"><b>'+st.count+(st.capped?'+':'')+' documento(s)</b> ainda sob o escopo antigo:';
-    h+='<div style="margin:6px 0"><span class="id">de:&nbsp;&nbsp;</span> '+esc(st.fromId)+'</div>';
-    h+='<div style="margin:6px 0"><span class="id">para:</span> <span style="color:var(--mint)">'+esc(st.toId)+'</span></div>';
+    h+='<div style="margin:var(--space-sm) 0"><span class="id">de:&nbsp;&nbsp;</span> '+esc(st.fromId)+'</div>';
+    h+='<div style="margin:var(--space-sm) 0"><span class="id">para:</span> <span style="color:var(--color-success)">'+esc(st.toId)+'</span></div>';
     h+='Para movê-los, peça ao agente: <code>memory_migrate_scope</code> (ele previsualiza; só migra com a sua confirmação).';
-    if(st.shared) h+='<div style="margin-top:8px;color:var(--amber)">⚠️ O escopo antigo é compartilhado (git) — migrar pode deixar a memória órfã para quem não tem o <code>.memory/project.json</code>.</div>';
+    if(st.shared) h+='<div style="margin-top:var(--space-md);color:var(--color-warning)">⚠️ O escopo antigo é compartilhado (git) — migrar pode deixar a memória órfã para quem não tem o <code>.memory/project.json</code>.</div>';
     h+='</div>';
-    return h+'</div>';
-  }
-
-  function teleCard(s){
-    const t=s.telemetry;
-    let h='<div class="card"><h2>Telemetria de recall</h2><div class="grid">';
-    h+='<div class="stat"><div class="n">'+t.recalls+'</div><div class="l">recalls</div></div>';
-    h+='<div class="stat"><div class="n">'+t.pointersInjected+'</div><div class="l">ponteiros</div></div>';
-    h+='<div class="stat"><div class="n">'+t.fetches+'</div><div class="l">fetches</div></div>';
-    h+='</div>';
-    h+='<div class="bar"><i style="width:'+(t.hitRate==null?0:Math.round(t.hitRate*100))+'%"></i></div>';
-    h+='<div class="hint">hit-rate ponteiro→fetch: <b>'+pct(t.hitRate)+'</b> · último recall '+when(t.lastRecallAt)+'</div>';
     return h+'</div>';
   }
 
@@ -545,7 +530,7 @@ const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"
   function render(s){
     setPill(s);
     setScopeBanner(s);
-    $('app').innerHTML = serverCard(s)+scopeCard(s)+staleCard(s)+teleCard(s)+searchCard(s)+docsCard(s)+skillsCard(s);
+    $('app').innerHTML = serverCard(s)+scopeCard(s)+staleCard(s)+searchCard(s)+docsCard(s)+skillsCard(s);
     wireServer(s);
     const go=$('go'),q=$('q');
     if(go){ go.onclick=doSearch; }
@@ -563,17 +548,20 @@ const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"
     else if(src==='registry'){ badge='<span class="pill on"><span class="dot"></span>local ativo</span>'; hint='usando o servidor local desta máquina.'; }
     else { badge='<span class="pill off"><span class="dot"></span>desativada</span>'; hint='nenhum servidor configurado nem rodando. Aponte o seu servidor OU autorize baixar um local — nada é baixado sem você autorizar.'; }
     let h='<div class="card"><h2>Servidor de memória '+badge+'</h2>';
-    h+='<div class="meta" style="margin-bottom:8px">'+esc(hint)+'</div>';
+    h+='<div class="meta" style="margin-bottom:var(--space-md)">'+esc(hint)+'</div>';
     h+='<div class="row"><input type="text" id="srvurl" placeholder="http://host:porta do seu servidor" autocomplete="off" value="'+esc(sv.configuredUrl||'')+'"'+(sv.envOverride?' disabled':'')+'/>';
     h+='<button id="srvsave"'+(sv.envOverride?' disabled':'')+'>Testar &amp; Salvar</button>';
     if(sv.configuredUrl&&!sv.envOverride) h+='<button id="srvclear">Remover</button>';
     h+='</div>';
-    if(sv.envOverride) h+='<div class="meta" style="margin-top:6px">URL definida por variável de ambiente (COPILOT_MEMORY_DAEMON_URL) — edite por lá.</div>';
-    h+='<div id="srvmsg" class="meta" style="margin-top:8px"></div>';
+    if(sv.envOverride) h+='<div class="meta" style="margin-top:var(--space-sm)">URL definida por variável de ambiente (COPILOT_MEMORY_DAEMON_URL) — edite por lá.</div>';
+    h+='<div id="srvmsg" class="meta" style="margin-top:var(--space-md)"></div>';
+    const rc=s.recall||{enabled:true,envOverride:false};
+    h+='<div class="row" style="margin-top:var(--space-md)"><label class="meta"><input type="checkbox" id="recalltoggle"'+(rc.enabled?' checked':'')+(rc.envOverride?' disabled':'')+'/> Recall automático nos prompts</label></div>';
+    if(rc.envOverride) h+='<div class="meta">Desligado pela variável COPILOT_MEMORY_DISABLE — edite por lá.</div>';
     // Autorização de download (opt-in): só quando NÃO há URL configurada travando o resolve (Finding 1:
     // em 'configured-unreachable' o resolve faz short-circuit na URL e o local subiria invisível).
     if((src==='none'||src==='registry-dead')&&s.canProvision){
-      h+='<div style="margin-top:10px"><button class="primary" id="srvprov">⬇ Autorizar baixar servidor local</button></div>';
+      h+='<div style="margin-top:var(--space-md)"><button class="primary" id="srvprov">⬇ Autorizar baixar servidor local</button></div>';
     }
     h+='</div>';
     return h;
@@ -583,6 +571,15 @@ const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"
     const clr=$('srvclear'); if(clr) clr.onclick=srvClear;
     const prov=$('srvprov'); if(prov) prov.onclick=doProvision;
     const inp=$('srvurl'); if(inp) inp.addEventListener('keydown',e=>{if(e.key==='Enter')srvSave();});
+    const rt=$('recalltoggle'); if(rt) rt.onchange=()=>recallSave(rt.checked);
+  }
+  async function recallSave(enabled){
+    const msg=$('srvmsg');
+    try{
+      const r=await fetch('/api/recall',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled})});
+      const j=await r.json();
+      if(msg)msg.textContent=j.ok?(enabled?'✅ recall automático ligado':'⏸ recall automático desligado'):'❌ '+(j.error||'falha ao salvar');
+    }catch(e){ if(msg)msg.textContent='❌ '+e.message; }
   }
   async function srvSave(){
     const inp=$('srvurl'),msg=$('srvmsg'); if(!inp||busy)return;
@@ -631,6 +628,6 @@ const PAGE_HTML = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"
     setTimeout(()=>{ busy=false; load(); }, 2500);
   }
   $('refresh').onclick=()=>load();
-  load(); setInterval(()=>{ if(!busy) load(); }, 5000);
+  load(); setInterval(()=>{ if(!busy && !(document.activeElement && document.activeElement.tagName==='INPUT')) load(); }, 5000);
 </script>
 </body></html>`;

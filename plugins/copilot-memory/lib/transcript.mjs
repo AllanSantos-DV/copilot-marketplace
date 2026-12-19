@@ -7,7 +7,7 @@
 // limitados por tamanho (o curador processa um bloco por vez; o limite depende do modelo).
 
 // Extrai texto de um content que pode ser string OU array de partes ({text}|string).
-function contentText(content) {
+export function contentText(content) {
     if (content == null) return "";
     if (typeof content === "string") return content;
     if (Array.isArray(content)) {
