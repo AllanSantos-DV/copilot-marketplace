@@ -5,9 +5,9 @@
     "at": "2026-12-19T22:44:44.960Z"
   },
   "canvas-sync": {
-    "version": "0.6.3",
-    "hash": "bdb978f637e46f06",
-    "at": "2026-12-19T22:44:37.721Z"
+    "version": "0.6.4",
+    "hash": "6e2c8318b77acd79",
+    "at": "2026-12-19T23:19:32.761Z"
   },
   "copilot-memory": {
     "version": "1.18.0",
@@ -35,9 +35,9 @@
     "at": "2026-12-19T22:57:17.882Z"
   },
   "session-unloader": {
-    "version": "0.7.2",
-    "hash": "06f4b68eeae3bebc",
-    "at": "2026-12-19T22:44:46.256Z"
+    "version": "0.7.3",
+    "hash": "45374624d8c37d4b",
+    "at": "2026-12-19T23:19:32.896Z"
   },
   "visual-explainer": {
     "version": "0.10.0",

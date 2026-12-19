@@ -4,7 +4,7 @@
   "plugins": [
     {
       "name": "session-unloader",
-      "version": "0.7.2",
+      "version": "0.7.3",
       "description": "Libera a RAM de sessões realmente ociosas do Copilot medindo inatividade contínua da árvore inteira de processos. Um daemon único é o dono do scan, da telemetria e do painel (dashboard) — cada sessão é só um cliente fino que aponta pra ele; nunca cria um servidor local próprio. Preserva voz, workers, mesas e recursos allowlisted; tempo e allowlist são configuráveis no canvas. Automático fail-closed e desligado por padrão, com dry-run e descarga manual pela tool unload_idle.",
       "kind": "plugin",
       "category": "productivity",
@@ -244,7 +244,7 @@
     },
     {
       "name": "canvas-sync",
-      "version": "0.6.3",
+      "version": "0.6.4",
       "description": "Infra da vitrine: espelha as canvas extensions instaladas (installed-plugins, incluindo installs diretos) para ~/.copilot/extensions no SessionStart. Nunca rebaixa: compara a versao que entra com a do carimbo e recusa a mais velha, de forma visivel. Quando duas origens miram o mesmo canvas, vence a maior versao e a perdedora e reportada. Carimbo e log registram qual motor escreveu.",
       "kind": "plugin",
       "category": "productivity",

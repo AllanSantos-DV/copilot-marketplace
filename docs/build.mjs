@@ -427,7 +427,7 @@ ${metaAside(p)}
   </main>
 
   <footer class="foot">
-    <p class="foot__made">Feito pelo mantenedor · MIT · página gerada de <code>marketplace.json</code> + <code>docs/content/${esc(p.name)}.json</code></p>
+    <p class="foot__made">Feito por Allan Santos · MIT · página gerada de <code>marketplace.json</code> + <code>docs/content/${esc(p.name)}.json</code></p>
     <p class="foot__cmd"><span aria-hidden="true">⌁</span> ${isDaemon(p) ? `<a href="${RELEASE_URL}" rel="noopener"><code>releases ↗</code></a>` : `<code>${esc(installCmd(p.name))}</code>`}</p>
   </footer>
 
@@ -558,7 +558,7 @@ ${pipeline()}
   </main>
 
   <footer class="foot">
-    <p class="foot__made">Feito pelo mantenedor · MIT · vitrine gerada de <code>marketplace.json</code></p>
+    <p class="foot__made">Feito por Allan Santos · MIT · vitrine gerada de <code>marketplace.json</code></p>
     <p class="foot__cmd"><span aria-hidden="true">⌁</span> <code>copilot plugin update --all</code></p>
   </footer>
 
