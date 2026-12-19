@@ -50,8 +50,10 @@
         <h2 id="registry-h" class="section-head__title"><span class="section-head__mark" aria-hidden="true">//</span> registry</h2>
         <p class="section-head__note">Cada card abre uma página dedicada — o que é, como usar, instalar e a estrutura.</p>
       </div>
+      <input type="search" id="vitrine-filtro" class="filter" placeholder="filtrar por nome, categoria ou palavra-chave" aria-label="Filtrar plugins" hidden>
+      <p id="vitrine-vazio" class="filter__empty" hidden>Nenhum plugin combina com o filtro.</p>
       <div class="grid">
-      <article class="card" id="p-session-unloader">
+      <article class="card" id="p-session-unloader" data-category="productivity" data-keywords="session-unloader productivity sessions sessoes ram memory cleanup idle processes">
         <header class="card__head">
           <h3 class="card__name"><a href="p/session-unloader/">session-unloader</a></h3>
           <span class="chip" title="versão publicada">v0.7.3</span>
@@ -69,7 +71,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/copilot-marketplace" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-copilot-memory">
+      <article class="card" id="p-copilot-memory" data-category="productivity" data-keywords="copilot-memory productivity memory memoria mcp recall skills native-java project-scope performance">
         <header class="card__head">
           <h3 class="card__name"><a href="p/copilot-memory/">copilot-memory</a></h3>
           <span class="chip" title="versão publicada">v1.18.0</span>
@@ -87,7 +89,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/copilot-marketplace" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-modo-auto">
+      <article class="card" id="p-modo-auto" data-category="productivity" data-keywords="modo-auto productivity autonomo mesa ask_user stop agentes ports-adapters">
         <header class="card__head">
           <h3 class="card__name"><a href="p/modo-auto/">modo-auto</a></h3>
           <span class="chip" title="versão publicada">v0.6.7</span>
@@ -105,7 +107,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/modo-auto" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-visual-explainer">
+      <article class="card" id="p-visual-explainer" data-category="productivity" data-keywords="visual-explainer productivity visual explicacao animacao canvas agente pt-br">
         <header class="card__head">
           <h3 class="card__name"><a href="p/visual-explainer/">visual-explainer</a></h3>
           <span class="chip" title="versão publicada">v0.10.0</span>
@@ -124,7 +126,7 @@
           <a class="lnk" href="https://allansantos-dv.github.io/visual-explainer/" rel="noopener">site<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-voice-chat">
+      <article class="card" id="p-voice-chat" data-category="productivity" data-keywords="voice-chat productivity voice voz tts stt whisper canvas pt-br">
         <header class="card__head">
           <h3 class="card__name"><a href="p/voice-chat/">voice-chat</a></h3>
           <span class="chip" title="versão publicada">v2.3.21</span>
@@ -142,7 +144,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/copilot-voice" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-action-bridge">
+      <article class="card" id="p-action-bridge" data-category="productivity" data-keywords="action-bridge productivity action meetings transcription mcp memory windows">
         <header class="card__head">
           <h3 class="card__name"><a href="p/action-bridge/">action-bridge</a></h3>
           <span class="chip" title="versão publicada">v1.3.2</span>
@@ -160,7 +162,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/action-releases" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-copilot-mobile">
+      <article class="card" id="p-copilot-mobile" data-category="productivity" data-keywords="copilot-mobile productivity copilot-mobile daemon mobile bridge remote voz pt-br">
         <header class="card__head">
           <h3 class="card__name"><a href="p/copilot-mobile/">copilot-mobile</a></h3>
           <span class="chip" title="versão publicada">v0.3.38</span>
@@ -178,7 +180,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/copilot-mobile" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-copilot-remote">
+      <article class="card" id="p-copilot-remote" data-category="productivity" data-keywords="copilot-remote productivity remote daemon copilot-mobile sessions voice pt-br">
         <header class="card__head">
           <h3 class="card__name"><a href="p/copilot-remote/">copilot-remote</a></h3>
           <span class="chip" title="versão publicada">v0.2.1</span>
@@ -196,7 +198,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/copilot-remote" rel="noopener">código<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-mcp-bridge">
+      <article class="card" id="p-mcp-bridge" data-category="productivity" data-keywords="mcp-bridge productivity mcp bridge model-context-protocol tools enterprise pt-br">
         <header class="card__head">
           <h3 class="card__name"><a href="p/mcp-bridge/">mcp-bridge</a></h3>
           <span class="chip" title="versão publicada">v0.2.10</span>
@@ -215,7 +217,7 @@
           <a class="lnk" href="https://github.com/AllanSantos-DV/copilot-marketplace" rel="noopener">site<span aria-hidden="true">↗</span></a>
         </footer>
       </article>
-      <article class="card" id="p-canvas-sync">
+      <article class="card" id="p-canvas-sync" data-category="productivity" data-keywords="canvas-sync productivity canvas sync infra hooks">
         <header class="card__head">
           <h3 class="card__name"><a href="p/canvas-sync/">canvas-sync</a></h3>
           <span class="chip" title="versão publicada">v0.6.4</span>

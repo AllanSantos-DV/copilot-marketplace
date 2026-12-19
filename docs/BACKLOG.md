@@ -17,8 +17,10 @@
 - [x] **`docs/build.mjs` emite `docs/catalog.json`** e o `check` recusa catálogo com versão velha.
   Teste: `tests/catalog.test.mjs`.
 
-**Item de negócio, nada técnico aberto:** busca e filtro por keyword/categoria na vitrine
-(`docs/assets/app.js` + `data-*` no `card()`). Muda como o usuário descobre plugins: decisão do dono.
+- [x] **Filtro por nome, categoria e palavra-chave na vitrine** (`docs/assets/app.js` + `data-*` no `card()`): camada
+  opcional por cima da grade, que continua completa sem JS. Teste: `tests/vitrine-filtro.test.mjs`.
+
+**Nada aberto no backlog.**
 
 ## Fora deste repositório
 

@@ -201,6 +201,25 @@
     /* enhancement: nunca quebra a p\u00e1gina */
   }
 
+  // ---- filtro da vitrine (camada opcional; sem JS a grade completa aparece) ----
+  const filtro = document.getElementById("vitrine-filtro");
+  if (filtro) {
+    const cards = [...document.querySelectorAll(".card[data-keywords]")];
+    const vazio = document.getElementById("vitrine-vazio");
+    filtro.hidden = false;
+    filtro.addEventListener("input", () => {
+      const termos = filtro.value.toLowerCase().split(/\s+/).filter(Boolean);
+      let visiveis = 0;
+      for (const c of cards) {
+        const dados = c.getAttribute("data-keywords");
+        const casa = termos.every((t) => dados.includes(t));
+        c.hidden = !casa;
+        if (casa) visiveis += 1;
+      }
+      if (vazio) vazio.hidden = visiveis > 0;
+    });
+  }
+
   // ---- digitação do hero (uma vez, no load) ----
   const cmd = document.getElementById("hero-cmd");
   const prompt = cmd && cmd.closest(".prompt--hero");

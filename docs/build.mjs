@@ -438,6 +438,11 @@ ${metaAside(p)}
 }
 
 // ---------- index (vitrine) ----------
+/** Termos que o filtro da vitrine casa: nome, categoria e todas as palavras-chave, sem o corte da tag visível. */
+function filterTerms(p) {
+  return [p.name, p.category ?? "plugin", ...(p.keywords ?? [])].map((t) => String(t).toLowerCase()).join(" ");
+}
+
 function card(p) {
   const cmd = installCmd(p.name);
   const href = `p/${esc(p.name)}/`;
@@ -448,7 +453,7 @@ function card(p) {
           <code class="prompt__cmd">${esc(cmd)}</code>
           <button class="copy" type="button" data-copy="${esc(cmd)}" aria-label="Copiar comando de instalação do ${esc(p.name)}">copiar</button>
         </div>`;
-  return `      <article class="card" id="p-${esc(p.name)}">
+  return `      <article class="card" id="p-${esc(p.name)}" data-category="${esc(p.category ?? "plugin")}" data-keywords="${esc(filterTerms(p))}">
         <header class="card__head">
           <h3 class="card__name"><a href="${href}">${esc(p.name)}</a></h3>
           <span class="chip" title="versão publicada">v${esc(p.version)}</span>
@@ -541,6 +546,8 @@ function renderIndex({ plugins }) {
         <h2 id="registry-h" class="section-head__title"><span class="section-head__mark" aria-hidden="true">//</span> registry</h2>
         <p class="section-head__note">Cada card abre uma página dedicada — o que é, como usar, instalar e a estrutura.</p>
       </div>
+      <input type="search" id="vitrine-filtro" class="filter" placeholder="filtrar por nome, categoria ou palavra-chave" aria-label="Filtrar plugins" hidden>
+      <p id="vitrine-vazio" class="filter__empty" hidden>Nenhum plugin combina com o filtro.</p>
       <div class="grid">
 ${cards}
       </div>
