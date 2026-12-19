@@ -28,3 +28,7 @@
 O campo `hooks` morto sai do `plugin.json` na origem de action-bridge (Action), copilot-mobile,
 session-unloader e visual-explainer; depois, a entrada correspondente sai de `KNOWN_DANGLING_HOOKS`.
 A description do `plugin.json` do copilot-mobile precisa bater com a do manifesto.
+
+O copilot-memory ganha uma versão nova no repo de origem (lacunas técnicas apontadas em
+`docs/research/2026-12-19-copilot-memory-familia-boss.md`). Esta vitrine vende essa versão só depois
+do release da origem: vender, subir `version`, atualizar a página, `node docs/build.mjs`, `gate mark`.
