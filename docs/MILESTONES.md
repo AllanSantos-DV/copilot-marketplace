@@ -7,3 +7,4 @@ Uma linha por marco concluído: data, o quê, commit.
 - 2026-12-19 — boot canônico verifica o sha256 do `sync.mjs` por `sync.pin.json`, com pins gerados e conferidos pelo gate (c5028e1)
 - 2026-12-19 — organização do projeto: `docs/STATE.md`, `CONTRIBUTING.md` e este arquivo (9bef0b4)
 - 2026-12-19 — documentação alinhada ao código (pre-push, sem trailer de coautoria), glossário e `--status` do install-gate sem falso alarme de hooksPath encadeado
+- 2026-12-19 — nome do dono restaurado como autor e crédito no manifesto, nas páginas e no guia, com teste de identidade (22e7c72)
