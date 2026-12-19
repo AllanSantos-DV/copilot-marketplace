@@ -66,3 +66,32 @@ O plugin não chama nenhuma tool MCP do servidor nem estas: `remove_duplicates`,
 Veredito: copilot-memory é cliente puro correto e compatível com as mudanças do native-java (nenhuma o afeta), mas está abaixo do padrão da família em doctor, medição, avisos de degradação e resiliência; a lacuna 1 é a mais urgente, porque faz o próximo sync desfazer o autor neutro.
 
 Recomendação: tratar as lacunas 1 e 2 já (técnicas, pequenas, sem mudar o uso) e agrupar 3 a 6 numa entrega única do repo de origem, reusando `healthDetail`, `serverGate`/`buildServerAlert` e `consumption.mjs`. A lacuna 7 só entra se o dono quiser um servidor gerenciado pelo plugin.
+
+## 5. Fechamento dos itens (2026-12-19, segunda rodada)
+
+Rodada de fechamento sobre as lacunas da seção 4. O código do plugin nasce no repositório de origem
+(`copilot-memory`), e esta vitrine só vende o que a origem publica (AGENTS §2): nada foi editado em
+`plugins/copilot-memory/`. Estado lido em leitura no `develop` da origem (v1.18.0, ainda sem tag, sem push de `main`).
+
+| # | Item | Estado | Evidência (origem) |
+|---|---|---|---|
+| 1 | Origem desatualizada e autor | **Aberto na origem.** `plugin.json` já está em 1.18.0 (maior que o 1.17.1 vendado, então o gate de bump passa), mas `main` e `origin/main` ficaram em 1.17.0 e falta o release (`release.ps1`) que vende para cá. O autor pessoal deixou de ser defeito: o nome do dono é público e fica; só e-mail, caminho local e handle não publicado são privados (ver nota abaixo) | `plugin.json`, `release.ps1` |
+| 2 | Versão do servidor existente | **Feito na origem**, não vendado | `lib/serverVersion.mjs` (`MIN_VERSIONS`: batch 2.33.0, lifecycle 2.19.0), `lib/client.mjs` rejeita `saveBatch` em servidor defasado com mensagem clara; commit `7e153d3` |
+| 3 | Doctor | **Feito na origem**, não vendado | `lib/doctor.mjs` sobre `memory_status` e `health()`, tool `memory_doctor`; commit `7e153d3` |
+| 4 | Telemetria de uso | **DECIDIDO, não construído.** Nada neste produto coleta, conta ou reporta uso. O doctor só mostra o estado vivo, lido sob demanda. A telemetria local de recall que a origem gravou em `consumption.jsonl` (`ms`, `source`, `failures`) fica só na máquina do usuário e não é enviada a ninguém; a origem deve confirmar que isso não conta como coleta antes do release | `lib/consumption.mjs` |
+| 5 | Aviso de servidor degradado | **Feito na origem**, não vendado | `lib/serverGate.mjs` (motivos `outdated` e `degraded` a partir do `/health`), `lib/serverAlert.mjs` |
+| 6 | Disjuntor e retry limitado | **Feito na origem**, não vendado | `lib/circuitBreaker.mjs` (3 falhas, pausa de 5 min, sem contar HTTP 4xx), `lib/busyRetry.mjs` (só "banco ocupado"), `lib/recallGuard.mjs`; commits `7e153d3`, `d474e72` |
+| 7 | Supervisão do servidor | **Aberto na origem.** `lib/daemon.mjs` declara que o plugin nunca sobe nem gerencia o servidor; se ele cai no meio da sessão, nada o religa. A regra zero do dono (nenhum produto faz polling quando há evento) exclui um laço de `/health`: a religação só pode nascer de um evento, a falha real de uma chamada de recall ou de curadoria (o mesmo ponto onde o disjuntor já conta falhas), acionando o autostart do SO ou a ponte do Boss | `lib/daemon.mjs`, `lib/circuitBreaker.mjs` |
+
+### O que a sessão da origem precisa mudar
+
+1. Publicar o que já existe: fechar o `develop` em `main`, tag e `release.ps1` (que vende para esta vitrine, sobe a versão e roda o build e o `gate mark`).
+2. Item 7: ao abrir o disjuntor por falha de conexão (não por 4xx), pedir a religação uma vez pelo autostart do SO ou pela ponte do Boss, sem laço de verificação; registrar o motivo no aviso do `onSessionStart` seguinte.
+3. Item 4: confirmar com o dono que a telemetria local de recall é aceitável; se não for, remover `ms`/`source`/`failures` de `consumption.jsonl`.
+4. Autor: manter o nome do dono (ver nota); o que a origem ainda deve limpar são e-mail, caminhos locais e o trailer de co-autor no `release.ps1`.
+
+Nota sobre o autor nesta vitrine: a rodada de 2026-11-10 trocou o nome do dono por "o mantenedor" em
+`marketplace.json`, nos `plugin.json` e no AGENTS §4.1. A regra de identidade em vigor manda o contrário (o nome é
+público e fica; só e-mail, caminho local e handle não publicado saem). Reverter isso mexe em vários plugins e exige
+versão nova de cada um, então não foi feito sem pedido: fica para o orquestrador decidir se entra no próximo
+vendoring de cada plugin.
