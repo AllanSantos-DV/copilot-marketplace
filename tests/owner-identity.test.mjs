@@ -73,3 +73,15 @@ test("o teste enxerga redação neutra, e-mail e caminho se aparecerem", () => {
   assert.match("C:\\Users\\alguem\\proj", userPath);
   assert.match("C:/Users/alguem/proj", userPath);
 });
+
+test("os smokes vendados não trazem caminho de usuário literal", () => {
+  const leaks = [];
+  for (const n of pluginNames) {
+    const dir = join(ROOT, "plugins", n, "selftest");
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir).filter((x) => x.endsWith(".mjs"))) {
+      if (/C:\\Users\\[^\\"'`\s]+/i.test(readFileSync(join(dir, f), "utf8"))) leaks.push(`${n}/selftest/${f}`);
+    }
+  }
+  assert.deepEqual(leaks, []);
+});

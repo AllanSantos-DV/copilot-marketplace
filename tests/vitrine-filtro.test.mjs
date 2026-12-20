@@ -55,3 +55,8 @@ test("digitar no filtro esconde os cards que não casam e mostra o aviso quando 
   assert.deepEqual(cards.map((c) => c.hidden), [false, false]);
   assert.equal(vazio.hidden, true);
 });
+
+test("o campo de filtro continua escondido sem JS: nenhuma regra de autor o reexibe", () => {
+  const css = read("docs/assets/styles.css");
+  assert.match(css, /\.filter\[hidden\][^{]*\{\s*display:\s*none/);
+});

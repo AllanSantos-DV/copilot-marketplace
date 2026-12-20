@@ -1,0 +1,47 @@
+{
+  "inicial": {
+    "campo": true,
+    "visiveis": [
+      "p-session-unloader",
+      "p-copilot-memory",
+      "p-modo-auto",
+      "p-visual-explainer",
+      "p-voice-chat",
+      "p-action-bridge",
+      "p-copilot-mobile",
+      "p-copilot-remote",
+      "p-mcp-bridge",
+      "p-canvas-sync"
+    ],
+    "aviso": false
+  },
+  "voz": {
+    "campo": true,
+    "visiveis": [
+      "p-voice-chat",
+      "p-copilot-mobile"
+    ],
+    "aviso": false
+  },
+  "vazio": {
+    "campo": true,
+    "visiveis": [],
+    "aviso": true
+  },
+  "limpo": {
+    "campo": true,
+    "visiveis": [
+      "p-session-unloader",
+      "p-copilot-memory",
+      "p-modo-auto",
+      "p-visual-explainer",
+      "p-voice-chat",
+      "p-action-bridge",
+      "p-copilot-mobile",
+      "p-copilot-remote",
+      "p-mcp-bridge",
+      "p-canvas-sync"
+    ],
+    "aviso": false
+  }
+}

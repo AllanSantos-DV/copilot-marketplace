@@ -1069,4 +1069,4 @@ section { padding-block: clamp(56px, 9vw, 108px); }
   border-radius: 6px;
 }
 .filter__empty { margin: 0 0 1rem; opacity: 0.7; }
-.card[hidden] { display: none; }
+.card[hidden], .filter[hidden] { display: none; }

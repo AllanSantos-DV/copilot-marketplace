@@ -119,6 +119,7 @@ function walkPlugin(name, roles) {
         const rel = prefix ? `${prefix}/${e.name}` : e.name;
         const full = join(dir, e.name);
         if (e.isDirectory()) {
+          if (e.name.startsWith(".")) return;
           walk(full, rel);
           return;
         }

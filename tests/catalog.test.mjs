@@ -1,7 +1,7 @@
 // `docs/build.mjs` emite `docs/catalog.json` a partir do manifesto, e o gate recusa catálogo velho.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, rmSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,4 +66,13 @@ test("gate recusa catálogo com versão velha", () => {
   const r = node("docs/gate.mjs", "check");
   assert.equal(r.status, 1);
   assert.match(r.stderr, /docs\/catalog\.json não mostra v1\.2\.0/);
+});
+
+test("a árvore das páginas não lista diretório oculto local (ex.: .token-guard)", () => {
+  const offenders = [];
+  for (const p of JSON.parse(readFileSync(join(DOCS, "catalog.json"), "utf8")).plugins) {
+    const f = join(DOCS, "p", p.name, "index.html");
+    if (existsSync(f) && /tree__name">\.[\w-]+\//.test(readFileSync(f, "utf8"))) offenders.push(p.name);
+  }
+  assert.deepEqual(offenders, []);
 });
