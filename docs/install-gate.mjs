@@ -34,7 +34,11 @@ const isDest = (p) => slashes(p) === slashes(DEST);
 /** O hook global de outro dono já delega para DEST (cadeia), então não precisa tomar o core.hooksPath. */
 function chainsTo(hooksPath) {
   try {
-    return readFileSync(join(hooksPath, "pre-push"), "utf8").replace(/\\/g, "/").toLowerCase().includes(slashes(DEST));
+    const code = readFileSync(join(hooksPath, "pre-push"), "utf8")
+      .split(/\r?\n/)
+      .filter((l) => !l.trim().startsWith("#"))
+      .join("\n");
+    return code.replace(/\\/g, "/").toLowerCase().includes(slashes(DEST));
   } catch {
     return false;
   }

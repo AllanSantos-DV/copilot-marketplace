@@ -71,3 +71,10 @@ test("cópia instalada diferente do repo é apontada; igual não é", () => {
   writeFileSync(join(dest(), "pre-push"), "#!/bin/sh\nexit 0\n");
   assert.match(status(dest()), /difere do repo em: pre-push/);
 });
+
+test("hooksPath de outro dono que só cita o destino em comentário não conta como encadeado", () => {
+  installCopies();
+  const out = status(otherHooks(`#!/bin/sh\n# antes apontava para ${dest().replace(/\\/g, "/")}/pre-push\nexit 0\n`));
+  assert.match(out, /aponta para outro lugar/);
+  assert.doesNotMatch(out, /encadeado/);
+});
