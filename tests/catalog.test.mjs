@@ -82,3 +82,8 @@ test("o agente publisher descreve a publicação como fast-forward da main, não
   assert.doesNotMatch(t, /O commit em `main` é a publicação/);
   assert.match(t, /fast-forward/);
 });
+
+test("o AGENTS descreve a publicação como fast-forward da main, não commit direto", () => {
+  const t = readFileSync(join(DOCS, "..", "AGENTS.md"), "utf8");
+  assert.doesNotMatch(t, /O commit em `main` É a publicação/);
+});

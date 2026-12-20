@@ -20,7 +20,7 @@ copilot plugin update --all
 
 ## 2. Modelo de publicação — leia com atenção
 
-- **O commit em `main` É a publicação.** Não há GitHub Actions, nem build no servidor, nem
+- **A publicação é o fast-forward da `main`** (trabalho em `develop`, gate limpo e suíte verde). Não há GitHub Actions, nem build no servidor, nem
   dependência de releases públicas.
 - **Plugins são vendados** (os arquivos de runtime já empacotados) em `plugins/<nome>/`.
   **Nunca edite `plugins/<nome>/` à mão** — esses arquivos vêm do repositório de origem de
