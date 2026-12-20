@@ -31,12 +31,24 @@ const currentHooksPath = () => gitGlobal(["--get", "core.hooksPath"]);
 const slashes = (p) => p.replace(/\\/g, "/").toLowerCase();
 const isDest = (p) => slashes(p) === slashes(DEST);
 
+/** Remove o comentário de fim de linha de shell, respeitando aspas. */
+function stripComment(line) {
+  let q = "";
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (c === q) q = ""; continue; }
+    if (c === '"' || c === "'") q = c;
+    else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+
 /** O hook global de outro dono já delega para DEST (cadeia), então não precisa tomar o core.hooksPath. */
 function chainsTo(hooksPath) {
   try {
     const code = readFileSync(join(hooksPath, "pre-push"), "utf8")
       .split(/\r?\n/)
-      .map((l) => l.replace(/(^|\s)#.*$/, ""))
+      .map(stripComment)
       .join("\n");
     return code.replace(/\\/g, "/").toLowerCase().includes(slashes(DEST));
   } catch {

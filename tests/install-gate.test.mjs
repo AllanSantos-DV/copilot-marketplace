@@ -85,3 +85,11 @@ test("hooksPath de outro dono que cita o destino só em comentário no fim da li
   assert.match(out, /aponta para outro lugar/);
   assert.doesNotMatch(out, /encadeado/);
 });
+
+test("hooksPath de outro dono com ' #' dentro de aspas e a chamada real depois continua encadeado", () => {
+  installCopies();
+  const d = dest().replace(/\\/g, "/");
+  const out = status(otherHooks(`#!/bin/sh\necho " #" && exec "${d}/pre-push" "$@"\n`));
+  assert.match(out, /encadeado/);
+  assert.doesNotMatch(out, /aponta para outro lugar/);
+});

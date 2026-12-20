@@ -36,7 +36,7 @@ Você nunca pula esse passo — mas também não o faz sozinho: você **chama o 
 
 ## O modelo (não quebre)
 
-- **O commit em `main` é a publicação.** Sem GitHub Actions, sem build no servidor.
+- **A publicação é o fast-forward da `main`** depois do gate limpo e da suíte verde; o trabalho é commitado em `develop`. Sem GitHub Actions, sem build no servidor.
 - **`plugins/<nome>/` é vendado** — vem da origem de cada plugin. **NUNCA edite à mão.**
 - **Fonte de verdade dos metadados:** `.github/plugin/marketplace.json`.
 - **Fonte do conteúdo da página:** `docs/content/<nome>.json` (quem escreve é o `vitrine`).

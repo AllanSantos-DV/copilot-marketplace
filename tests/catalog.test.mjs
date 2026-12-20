@@ -76,3 +76,9 @@ test("a árvore das páginas não lista diretório oculto local (ex.: .token-gua
   }
   assert.deepEqual(offenders, []);
 });
+
+test("o agente publisher descreve a publicação como fast-forward da main, não commit direto", () => {
+  const t = readFileSync(join(DOCS, "..", ".github/agents/publisher.agent.md"), "utf8");
+  assert.doesNotMatch(t, /O commit em `main` é a publicação/);
+  assert.match(t, /fast-forward/);
+});
