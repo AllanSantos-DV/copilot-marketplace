@@ -36,7 +36,7 @@ function chainsTo(hooksPath) {
   try {
     const code = readFileSync(join(hooksPath, "pre-push"), "utf8")
       .split(/\r?\n/)
-      .filter((l) => !l.trim().startsWith("#"))
+      .map((l) => l.replace(/(^|\s)#.*$/, ""))
       .join("\n");
     return code.replace(/\\/g, "/").toLowerCase().includes(slashes(DEST));
   } catch {

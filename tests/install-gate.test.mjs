@@ -78,3 +78,10 @@ test("hooksPath de outro dono que só cita o destino em comentário não conta c
   assert.match(out, /aponta para outro lugar/);
   assert.doesNotMatch(out, /encadeado/);
 });
+
+test("hooksPath de outro dono que cita o destino só em comentário no fim da linha não conta como encadeado", () => {
+  installCopies();
+  const out = status(otherHooks(`#!/bin/sh\nexit 0 # antes: ${dest().replace(/\\/g, "/")}/pre-push\n`));
+  assert.match(out, /aponta para outro lugar/);
+  assert.doesNotMatch(out, /encadeado/);
+});

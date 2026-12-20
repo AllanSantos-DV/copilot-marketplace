@@ -266,7 +266,7 @@ repo quando um plugin mudou sem revisão.
 5. **Gerar:** `node docs/build.mjs` (atualiza `index.html`, `docs/p/<nome>/` + tabela do README).
 6. **Marcar revisado:** `node docs/gate.mjs mark <nome>` (grava `docs/.reviewed.json`; é o que o
    gate exige para liberar o push — ver §6.2). Confira com `node docs/gate.mjs check`.
-7. **Commit** em `main` — a publicação. Ex.: `chore(<nome>): sync v<versão>` (inclua o marcador).
+7. **Commit** em `develop` (inclua o marcador). Ex.: `chore(<nome>): sync v<versão>`. A publicação é o fast-forward da `main` depois do gate limpo e da suíte verde (ver `CONTRIBUTING.md`).
 
 > Alguns plugins têm um `publish.ps1` **local** na origem que faz 1–4 e dá push. Ex.: `voice-chat`
 > é publicado do repo `copilot-voice`; `action-bridge` é empacotado com esbuild do repo privado do
