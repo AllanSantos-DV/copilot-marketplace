@@ -67,31 +67,24 @@ Veredito: copilot-memory é cliente puro correto e compatível com as mudanças 
 
 Recomendação: tratar as lacunas 1 e 2 já (técnicas, pequenas, sem mudar o uso) e agrupar 3 a 6 numa entrega única do repo de origem, reusando `healthDetail`, `serverGate`/`buildServerAlert` e `consumption.mjs`. A lacuna 7 só entra se o dono quiser um servidor gerenciado pelo plugin.
 
-## 5. Fechamento dos itens (2026-12-19, segunda rodada)
+## 5. Fechamento dos itens (2026-12-19, terceira rodada)
 
-Rodada de fechamento sobre as lacunas da seção 4. O código do plugin nasce no repositório de origem
-(`copilot-memory`), e esta vitrine só vende o que a origem publica (AGENTS §2): nada foi editado em
-`plugins/copilot-memory/`. Estado lido em leitura no `develop` da origem (v1.18.0, ainda sem tag, sem push de `main`).
+O código do plugin nasce no repositório de origem (`copilot-memory`), e esta vitrine só vende o que a origem publica
+(AGENTS §2). Estado conferido em leitura na origem (tag `v1.18.0`, `main` em `be3145b`) e no que está vendado aqui
+(`plugins/copilot-memory`, release `bd95c8a`, versão 1.18.0). Nada foi editado na origem.
 
-| # | Item | Estado | Evidência (origem) |
+| # | Item | Estado | Evidência |
 |---|---|---|---|
-| 1 | Origem desatualizada e autor | **Aberto na origem.** `plugin.json` já está em 1.18.0 (maior que o 1.17.1 vendado, então o gate de bump passa), mas `main` e `origin/main` ficaram em 1.17.0 e falta o release (`release.ps1`) que vende para cá. O autor pessoal deixou de ser defeito: o nome do dono é público e fica; só e-mail, caminho local e handle não publicado são privados (ver nota abaixo) | `plugin.json`, `release.ps1` |
-| 2 | Versão do servidor existente | **Feito na origem**, não vendado | `lib/serverVersion.mjs` (`MIN_VERSIONS`: batch 2.33.0, lifecycle 2.19.0), `lib/client.mjs` rejeita `saveBatch` em servidor defasado com mensagem clara; commit `7e153d3` |
-| 3 | Doctor | **Feito na origem**, não vendado | `lib/doctor.mjs` sobre `memory_status` e `health()`, tool `memory_doctor`; commit `7e153d3` |
-| 4 | Telemetria de uso | **DECIDIDO, não construído.** Nada neste produto coleta, conta ou reporta uso. O doctor só mostra o estado vivo, lido sob demanda. A telemetria local de recall que a origem gravou em `consumption.jsonl` (`ms`, `source`, `failures`) fica só na máquina do usuário, mas a regra do dono de nada coletar não tem exceção: o orquestrador mandou remover o `consumption.jsonl` na origem. Itens 1 e 7 delegados à sessão da origem | `lib/consumption.mjs` |
-| 5 | Aviso de servidor degradado | **Feito na origem**, não vendado | `lib/serverGate.mjs` (motivos `outdated` e `degraded` a partir do `/health`), `lib/serverAlert.mjs` |
-| 6 | Disjuntor e retry limitado | **Feito na origem**, não vendado | `lib/circuitBreaker.mjs` (3 falhas, pausa de 5 min, sem contar HTTP 4xx), `lib/busyRetry.mjs` (só "banco ocupado"), `lib/recallGuard.mjs`; commits `7e153d3`, `d474e72` |
-| 7 | Supervisão do servidor | **Aberto na origem.** `lib/daemon.mjs` declara que o plugin nunca sobe nem gerencia o servidor; se ele cai no meio da sessão, nada o religa. A regra zero do dono (nenhum produto faz polling quando há evento) exclui um laço de `/health`: a religação só pode nascer de um evento, a falha real de uma chamada de recall ou de curadoria (o mesmo ponto onde o disjuntor já conta falhas), acionando o autostart do SO ou a ponte do Boss | `lib/daemon.mjs`, `lib/circuitBreaker.mjs` |
+| 1 | Origem desatualizada, autor e versão | **Feito** | Origem publicada: tag `v1.18.0` e `main` à frente de 1.17.0. Vendado aqui em `bd95c8a release(copilot-memory): v1.18.0`. O `plugin.json` vendado leva o nome público do dono como autor (regra de identidade; `tests/owner-identity.test.mjs`) |
+| 2 | Versão do servidor existente | **Feito** | `lib/serverVersion.mjs`, `lib/client.mjs` (`saveBatch` recusado em servidor defasado), commit de origem `7e153d3`; presente em `plugins/copilot-memory/lib/`; teste `bench/serverVersion.test.mjs` |
+| 3 | Doctor | **Feito** | `lib/doctor.mjs` e tool `memory_doctor`, commit `7e153d3`; presente no vendado; teste `bench/doctor.test.mjs` |
+| 4 | Telemetria de uso | **Decidido: nada coleta, conta ou reporta uso**, e a origem removeu o que existia | Regra do dono sem exceção. Commit de origem `42069e0` removeu os observadores de uso dos gates; o vendado tem 0 ocorrências de `consumption`; a origem tem `bench/noUsageCollection.test.mjs` que trava a regressão |
+| 5 | Aviso de servidor degradado | **Feito** | `lib/serverGate.mjs` e `lib/serverAlert.mjs` (motivos `outdated` e `degraded`); presentes no vendado; testes `bench/serverGate.test.mjs` e `bench/serverAlertState.test.mjs` |
+| 6 | Disjuntor e retry limitado | **Feito** | `lib/circuitBreaker.mjs` (3 falhas, 5 min, 4xx não conta), `lib/busyRetry.mjs`, `lib/recallGuard.mjs`; commits `7e153d3` e `d474e72`; presentes no vendado; testes `bench/circuitBreaker.test.mjs`, `bench/busyRetry.test.mjs`, `bench/recallGuard.test.mjs` |
+| 7 | Supervisão do servidor | **Feito, por evento (regra zero)** | `lib/supervisor.mjs`: quando o disjuntor abre por falha de conexão, pede UM reinício pelo lançador de autostart do SO e deixa o aviso para o próximo `onSessionStart`; sem timer e sem consulta ao `/health`. Commits de origem `42069e0`, `a5bc1d0` (só reage a falha de conexão) e `a78579b` (só reinicia servidor local); presente no vendado; testes `bench/supervisor.test.mjs` e `bench/supervisorConfiguredLoopback.test.mjs` |
 
-### O que a sessão da origem precisa mudar
+## 6. O que ainda precisa de código em outro projeto
 
-1. Publicar o que já existe: fechar o `develop` em `main`, tag e `release.ps1` (que vende para esta vitrine, sobe a versão e roda o build e o `gate mark`).
-2. Item 7: ao abrir o disjuntor por falha de conexão (não por 4xx), pedir a religação uma vez pelo autostart do SO ou pela ponte do Boss, sem laço de verificação; registrar o motivo no aviso do `onSessionStart` seguinte.
-3. Item 4: remover a telemetria local de recall (`consumption.jsonl`, com `ms`/`source`/`failures`); decisão tomada, sem pergunta ao dono.
-4. Autor: manter o nome do dono (ver nota); o que a origem ainda deve limpar são e-mail, caminhos locais e o trailer de co-autor no `release.ps1`.
+Nenhum item deste relatório. Os sete estão feitos ou decididos, e o vendado aqui já contém o resultado.
 
-Nota sobre o autor nesta vitrine: a rodada de 2026-11-10 trocou o nome do dono por "o mantenedor" em
-`marketplace.json`, nos `plugin.json` e no AGENTS §4.1. A regra de identidade em vigor manda o contrário (o nome é
-público e fica; só e-mail, caminho local e handle não publicado saem). Reverter isso mexe em vários plugins e exige
-versão nova de cada um, então não foi feito sem pedido: fica para o orquestrador decidir se entra no próximo
-vendoring de cada plugin.
+Fora do relatório, e já reportado ao orquestrador: `modo-auto` e `session-unloader` precisam, nas suas origens, da mesma mudança que foi aplicada aqui no vendado (smoke sem caminho de usuário literal e nome do dono como autor), senão a próxima vendoring desfaz.
