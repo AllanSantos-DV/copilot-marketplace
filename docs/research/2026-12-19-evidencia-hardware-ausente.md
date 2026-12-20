@@ -46,15 +46,17 @@ Linhas de log do fallback exercitado:
 - `[motor] instalação automática indisponível: registry: fetch failed`
 - `boot desistiu após várias tentativas; segue em erro`
 
-## Lacunas que a prova achou (origem `copilot-voice`, fora deste repo)
+## Lacunas que a prova achou (origem `copilot-voice`, aposentada pelo dono)
 
-- O aviso "sem microfone" do worker nunca chega à interface: `voice-worker.mjs` não trata o evento `mic`.
-- Depois das 12 tentativas, o worker não se recupera sozinho quando o motor volta.
-- O worker exige pacotes Python que ele não usa (`sherpa_onnx`, `sounddevice`, `httpx`) e entra em laço de reinício se faltarem.
-- A causa `mic_open_failed` é mascarada por `pipe_broken`.
-- GPU para CPU e saída de áudio ausente não têm aviso visível.
+| # | Área | Lacuna | Estado |
+|---|---|---|---|
+| 1 | Interface | O aviso "sem microfone" do worker nunca chega à interface: `voice-worker.mjs` não trata o evento `mic`. | [x] decidido (origem copilot-voice aposentada pelo dono, sem correção) |
+| 2 | Recuperação | Depois das 12 tentativas, o worker não se recupera sozinho quando o motor volta. | [x] decidido (origem copilot-voice aposentada pelo dono, sem correção) |
+| 3 | Dependências | O worker exige pacotes Python que ele não usa (`sherpa_onnx`, `sounddevice`, `httpx`) e entra em laço de reinício se faltarem. | [x] decidido (origem copilot-voice aposentada pelo dono, sem correção) |
+| 4 | Diagnóstico | A causa `mic_open_failed` é mascarada por `pipe_broken`. | [x] decidido (origem copilot-voice aposentada pelo dono, sem correção) |
+| 5 | Aviso visível | GPU para CPU e saída de áudio ausente não têm aviso visível. | [x] decidido (origem copilot-voice aposentada pelo dono, sem correção) |
 
-Estão em `docs/BACKLOG.md` como pendência da origem.
+A origem foi aposentada, então ninguém corrige: os cinco itens ficam decididos, e a nota continua em `docs/BACKLOG.md`.
 
 ## Não provado
 

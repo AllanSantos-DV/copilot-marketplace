@@ -38,6 +38,6 @@ do release da origem: vender, subir `version`, atualizar a página, `node docs/b
 `voice-chat` (origem `copilot-voice`), achados da prova de hardware ausente
 (`docs/research/2026-12-19-voice-chat-hardware-ausente.md`): D1 `voice-worker.mjs` sem `case "mic"` (aviso de microfone nunca chega à UI);
 D2 `voice_worker.py:1118` não se recupera depois das 12 tentativas; D3 `voice_worker.py:89-94` exige módulos que o worker não usa;
-D4 `vox_sdk.py:651-690` mascara `mic_open_failed` como `pipe_broken`. A correção é no repo de origem; este repo vende depois da release.
+D4 `vox_sdk.py:651-690` mascara `mic_open_failed` como `pipe_broken`. A origem `copilot-voice` foi aposentada pelo dono: os itens estão decididos, sem correção (`docs/research/2026-12-19-evidencia-hardware-ausente.md`).
 
 `modo-auto` e `session-unloader`: o smoke sem caminho de usuário literal (`memory-validator-smoke.mjs`) e o autor restaurado no `plugin.json` foram aplicados aqui, no vendado, por pedido do orquestrador. A origem de cada um precisa da mesma mudança; sem ela, a próxima vendoring desfaz. `tests/owner-identity.test.mjs` pega o caminho literal em `selftest/`.
