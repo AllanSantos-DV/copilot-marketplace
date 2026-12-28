@@ -30,7 +30,9 @@
 - [x] **Adoção e atualização de espelho apagavam conteúdo do usuário sem backup.** Na adoção, a pasta sem
   carimbo vai para `backups/canvas-mirrors/` antes de o espelho entrar, e fica como está se não puder ser
   movida. Na atualização, o que foi alterado ou criado no espelho é copiado para lá antes; se a cópia falhar,
-  o espelho não é atualizado. A sessão avisa nos três casos. Teste: `tests/canvas-sync-backup.test.mjs`.
+  o espelho não é atualizado, e uma falha no meio devolve tudo ao lugar. Link ou junction não é atravessado.
+  A sessão avisa em todos os casos, inclusive o de uma passada interrompida. Teste:
+  `tests/canvas-sync-backup.test.mjs`.
 
 ## Fora deste repositório
 

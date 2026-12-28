@@ -7,7 +7,7 @@
 // Copia `docs/githooks/{pre-push,commit-msg}` (sh puro, sem node) para `~/.copilot/githooks/` e aponta o
 // `git config --global core.hooksPath` para lá. O hook roda em todos os repos, mas só
 // age no copilot-marketplace (os hooks são transparentes fora dele). Node puro.
-import { copyFileSync, mkdirSync, existsSync, chmodSync, rmSync, readFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, existsSync, chmodSync, rmSync, rmdirSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -82,9 +82,12 @@ if (process.argv.includes("--uninstall")) {
     execFileSync("git", ["config", "--global", "--unset", "core.hooksPath"]);
     console.log("gate: core.hooksPath global removido.");
   }
+  for (const f of [...FILES, ...LEGACY]) rmSync(join(DEST, f), { force: true });
   try {
-    rmSync(DEST, { recursive: true, force: true });
-  } catch {}
+    rmdirSync(DEST);
+  } catch (e) {
+    if (e.code !== "ENOTEMPTY" && e.code !== "ENOENT") throw e;
+  }
   console.log("gate: hook global desinstalado.");
   process.exit(0);
 }

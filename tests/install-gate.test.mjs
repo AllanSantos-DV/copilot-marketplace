@@ -1,7 +1,7 @@
 // `docs/install-gate.mjs --status`: o aviso de core.hooksPath só aparece quando o gate de fato não é alcançado.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,4 +92,28 @@ test("hooksPath de outro dono com ' #' dentro de aspas e a chamada real depois c
   const out = status(otherHooks(`#!/bin/sh\necho " #" && exec "${d}/pre-push" "$@"\n`));
   assert.match(out, /encadeado/);
   assert.doesNotMatch(out, /aponta para outro lugar/);
+});
+
+const uninstall = () => {
+  const gitconfig = join(tmp, "gitconfig");
+  writeFileSync(gitconfig, "");
+  const r = spawnSync(process.execPath, [SCRIPT, "--uninstall"], {
+    encoding: "utf8",
+    windowsHide: true,
+    env: { ...process.env, HOME: home, USERPROFILE: home, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" },
+  });
+  assert.equal(r.status, 0, r.stderr);
+};
+
+test("desinstalar remove só os hooks do gate e mantém o que outro pôs na pasta", () => {
+  installCopies();
+  writeFileSync(join(dest(), "post-merge"), "#!/bin/sh\n");
+  uninstall();
+  assert.deepEqual(readdirSync(dest()), ["post-merge"]);
+});
+
+test("desinstalar apaga a pasta quando só havia os hooks do gate", () => {
+  installCopies();
+  uninstall();
+  assert.equal(existsSync(dest()), false);
 });

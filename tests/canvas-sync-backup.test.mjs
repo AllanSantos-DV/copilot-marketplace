@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync, symlinkSync, lstatSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { syncCanvases } from "../plugins/canvas-sync/sync.mjs";
 
@@ -173,7 +173,7 @@ test("atualizar guarda o que o usuário alterou ou criou no espelho e diz onde",
   assert.equal(text(kept, "lib", "meu.mjs"), "// criado\n");
   assert.equal(existsSync(join(kept, "lib", "util.mjs")), false);
   assert.equal(text(h.target, "extension.mjs"), "// vitrine 2\n");
-  assert.deepEqual(result.backedUp, [{ name: "demo", to: kept, files: ["extension.mjs", "lib/meu.mjs"] }]);
+  assert.deepEqual(result.backedUp, [{ name: "demo", to: kept, files: ["extension.mjs", "lib/meu.mjs"], unverified: false }]);
   assert.ok(messages.some((m) => m.includes(kept) && m.includes("lib/meu.mjs")), messages.join("|"));
 });
 
@@ -194,8 +194,9 @@ test("carimbo antigo sem lista de arquivos: a atualização guarda o que difere 
   writeFileSync(join(h.target, ".canvas-sync.json"), JSON.stringify(stamp));
   writeFileSync(join(h.target, "extension.mjs"), "// editado\n");
   h.release();
-  visible(t, () => syncCanvases(h.home));
+  const { messages } = visible(t, () => syncCanvases(h.home));
   assert.equal(text(h.backups()[0], "extension.mjs"), "// editado\n");
+  assert.ok(messages.some((m) => /carimbo antigo não diz o que foi alterado/.test(m)), messages.join("|"));
 });
 
 test("se a edição não puder ser guardada, o espelho não é atualizado e a falha aparece", (t) => {
@@ -209,4 +210,96 @@ test("se a edição não puder ser guardada, o espelho não é atualizado e a fa
   assert.equal(h.stamp().version, "1.0.0");
   assert.equal(run.result.errors[0].name, "demo");
   assert.match(run.messages[0], /não atualizei demo .*ficou como estava/);
+});
+
+/** Pasta fora de extensions/ com um arquivo do usuário, para ligar por junction. */
+function outside(h, name, content) {
+  const dir = join(h.home, "fora");
+  write(join(dir, name), content);
+  return dir;
+}
+
+const deadPid = () => spawnSync(process.execPath, ["-e", ""], { windowsHide: true }).pid;
+
+test("atualizar não escreve através de um link dentro do espelho", (t) => {
+  const h = outdated(t);
+  const dir = outside(h, "util.mjs", "// meu\n");
+  rmSync(join(h.target, "lib"), { recursive: true });
+  symlinkSync(dir, join(h.target, "lib"), "junction");
+  h.release();
+  const { result, messages } = visible(t, () => syncCanvases(h.home));
+  assert.equal(text(dir, "util.mjs"), "// meu\n");
+  assert.equal(h.stamp().version, "1.0.0");
+  assert.equal(result.errors[0].name, "demo");
+  assert.match(messages[0], /não atualizei demo .*lib é um link/);
+});
+
+test("um espelho que é ele mesmo um link fica como está", (t) => {
+  const h = unstamped(t);
+  const dir = outside(h, "extension.mjs", "// dev\n");
+  rmSync(h.target, { recursive: true });
+  symlinkSync(dir, h.target, "junction");
+  const { messages } = visible(t, () => syncCanvases(h.home));
+  assert.equal(lstatSync(h.target).isSymbolicLink(), true);
+  assert.equal(text(dir, "extension.mjs"), "// dev\n");
+  assert.deepEqual(h.backups(), []);
+  assert.match(messages[0], /não instalei demo .*é um link/);
+});
+
+test("falha no meio da atualização devolve o espelho como estava", { skip: process.platform !== "win32" }, async (t) => {
+  const h = outdated(t);
+  writeFileSync(join(h.target, "extension.mjs"), "// editado\n");
+  h.release();
+  write(join(h.source, "lib", "util.mjs"), "export const a = 2;\n");
+  const locked = join(h.target, "lib", "util.mjs");
+  const holder = spawn("powershell", ["-NoProfile", "-Command", "$f=[IO.File]::Open('" + locked + "','Open','Read','Read'); 'ok'; [Console]::In.ReadLine() | Out-Null; $f.Close()"], { windowsHide: true });
+  await once(holder.stdout, "data");
+  let run;
+  try { run = visible(t, () => syncCanvases(h.home)); } finally {
+    holder.stdin.end("\n");
+    await once(holder, "exit");
+  }
+  assert.equal(text(h.target, "extension.mjs"), "// editado\n");
+  assert.equal(text(locked), "export const a = 1;\n");
+  assert.equal(h.stamp().version, "1.0.0");
+  assert.deepEqual(h.backups(), []);
+  assert.deepEqual(run.result.backedUp, []);
+  assert.match(run.messages[0], /não atualizei demo .*ficou como estava/);
+});
+
+test("passada interrompida é anunciada na seguinte, uma vez", (t) => {
+  const h = unstamped(t);
+  const left = join(h.home, "backups", "canvas-mirrors", "demo-antigo");
+  write(join(left, "extension.mjs"), "// guardado\n");
+  writeFileSync(left + ".pendente", String(deadPid()));
+  const first = visible(t, () => syncCanvases(h.home));
+  assert.ok(first.messages.some((m) => m.includes("interrompida") && m.includes(left)), first.messages.join("|"));
+  assert.equal(existsSync(left + ".pendente"), false);
+  const second = visible(t, () => syncCanvases(h.home));
+  assert.deepEqual(second.messages, []);
+});
+
+test("sobra de staging de um processo morto é removida e a de um vivo fica", (t) => {
+  const h = unstamped(t);
+  const staging = join(h.home, "canvas-sync", "staging");
+  const dead = "demo-" + deadPid();
+  const live = "demo-" + process.ppid;
+  write(join(staging, dead, "f"), "x");
+  write(join(staging, live, "f"), "x");
+  visible(t, () => syncCanvases(h.home));
+  assert.deepEqual(h.staged(), [live]);
+});
+
+test("espelho travado por um boot vivo é pulado; trava de processo morto não segura", (t) => {
+  const h = outdated(t);
+  h.release();
+  const lock = join(h.home, "canvas-sync", "locks", "demo.lock");
+  write(lock, JSON.stringify({ pid: process.ppid, at: Date.now() }));
+  const held = visible(t, () => syncCanvases(h.home));
+  assert.deepEqual([held.result.skipped, held.result.errors], [["demo"], []]);
+  assert.equal(h.stamp().version, "1.0.0");
+  write(lock, JSON.stringify({ pid: deadPid(), at: Date.now() }));
+  visible(t, () => syncCanvases(h.home));
+  assert.equal(h.stamp().version, "2.0.0");
+  assert.equal(existsSync(lock), false);
 });
