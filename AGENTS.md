@@ -126,7 +126,8 @@ Um plugin que registra um **canvas** (painel de UI no app GUI) precisa do marcad
 - O plugin **`canvas-sync`** (infra desta vitrine) espelha, num hook de `SessionStart`, os
   plugins com marcador `extensions` de `installed-plugins/` para `extensions/`. É idempotente
   (stamp `.canvas-sync.json`). Uma pasta sem stamp com o nome do plugin é adotada (o marketplace
-  vence), a menos que tenha `.canvas-sync-ignore` (cópia de dev). Plugin desativado ou removido
+  vence, e o conteúdo anterior vai antes para `~/.copilot/backups/`), a menos que tenha `.canvas-sync-ignore`
+  (cópia de dev). O que foi alterado num espelho é guardado antes de atualizar. Plugin desativado ou removido
   perde o espelho carimbado; o que foi alterado nele vai para `~/.copilot/backups/`.
 - Cada plugin canvas traz um `boot.mjs` (hook `SessionStart`) que **baixa o `canvas-sync`**
   desta vitrine se ele ainda não existir — o usuário só escolhe o plugin.

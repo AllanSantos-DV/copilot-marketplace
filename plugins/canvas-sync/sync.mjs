@@ -6,7 +6,8 @@
 //  - SELETIVO: só o que está em settings.json -> enabledPlugins (= true).
 //  - MARCADOR NATIVO: só plugin com o campo oficial `extensions` no plugin.json.
 //  - IDEMPOTENTE: stamp .canvas-sync.json evita recopiar (versão+origem iguais).
-//  - SEGURO: nunca sobrescreve pasta sem stamp (cópia dev) -> "exists-unmanaged".
+//  - SEGURO: pasta sem stamp é adotada, e o conteúdo anterior vai antes para ~/.copilot/backups;
+//    com .canvas-sync-ignore ela não é tocada.
 //  - NUNCA REBAIXA (0.5.0): a versão que ENTRA é comparada com a do CARIMBO; entrada
 //    mais velha é RECUSADA e reportada ("blocked"), nunca aplicada em silêncio. Foi a
 //    ausência desta guarda que deixou uma cópia velha sobrescrever o mirror a cada boot.
@@ -334,12 +335,57 @@ function pruneOrphans(srcDir, target) {
   return removed;
 }
 
-function mirrorInto(srcDir, target, clean) {
-  if (clean && existsSync(target)) {
-    try { rmSync(target, { recursive: true, force: true }); } catch { /* travado: sobrescreve por cima */ }
-  }
+function mirrorInto(srcDir, target) {
   copyDir(srcDir, target);
-  return clean ? [] : pruneOrphans(srcDir, target);
+  return pruneOrphans(srcDir, target);
+}
+
+/** Caminho novo em `backups/canvas-mirrors` para a pasta `name` que sai de `extensions/`. */
+function backupPath(home, name) {
+    return join(home, "backups", "canvas-mirrors", `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}-${process.pid}`);
+}
+
+/**
+ * Põe no lugar um espelho que ainda não existe como espelho. A origem é copiada e carimbada fora de
+ * `extensions/` e entra por rename; a pasta sem carimbo que ocupe o lugar vai antes para backups e,
+ * se não puder sair, fica como está.
+ * @returns {{placed: boolean, backup: string|null}} `placed: false` quando outro boot já o colocou.
+ */
+function placeMirror(home, item, stampText) {
+    const { srcDir, target } = item;
+    const staged = join(home, "canvas-sync", "staging", `${basename(target)}-${process.pid}`);
+    const taken = () => existsSync(join(target, STAMP));
+    try {
+        rmSync(staged, { recursive: true, force: true });
+        copyDir(srcDir, staged);
+        writeFileSync(join(staged, STAMP), stampText);
+        if (taken()) return { placed: false, backup: null };
+
+        let backup = null;
+        if (existsSync(target)) {
+            const aside = backupPath(home, basename(target));
+            mkdirSync(dirname(aside), { recursive: true });
+            try { renameSync(target, aside); backup = aside; }
+            catch (e) { if (e.code !== "ENOENT") throw e; }
+        }
+        // Another boot can place its mirror between the check above and the move.
+        if (backup && existsSync(join(backup, STAMP))) {
+            if (existsSync(target)) rmSync(backup, { recursive: true, force: true });
+            else renameSync(backup, target);
+            return { placed: false, backup: null };
+        }
+
+        mkdirSync(dirname(target), { recursive: true });
+        try { renameSync(staged, target); }
+        catch (e) {
+            if (taken()) return { placed: false, backup };
+            if (backup && !existsSync(target)) renameSync(backup, target);
+            throw e;
+        }
+        return { placed: true, backup };
+    } finally {
+        rmSync(staged, { recursive: true, force: true });
+    }
 }
 
 /** Tudo que não é pasta sob \`dir\`, com caminho relativo, ignorando os nomes em \`skip\`. */
@@ -383,6 +429,29 @@ function mirrorChange(target, pluginRoot, stamp) {
 }
 
 /**
+ * Copia para backups o que a atualização sobrescreveria ou apagaria e que o canvas-sync não gravou ali.
+ * Sem a lista de hashes no carimbo, guarda tudo o que difere da origem nova.
+ * @returns {{to: string, files: string[]}|null}
+ */
+function keepEdits(home, item) {
+    let written = {};
+    try { written = JSON.parse(readFileSync(join(item.target, STAMP), "utf8")).files || {}; } catch {}
+    const lost = listEntries(item.target, SKIP_ENTRIES).filter(({ path, isFile }) => {
+        if (!isFile) return false;
+        const hash = sha256File(join(item.target, path));
+        const incoming = join(item.srcDir, path);
+        return hash !== written[path] && !(existsSync(incoming) && sha256File(incoming) === hash);
+    }).map((e) => e.path).sort();
+    if (!lost.length) return null;
+    const to = backupPath(home, basename(item.target));
+    for (const path of lost) {
+        mkdirSync(dirname(join(to, path)), { recursive: true });
+        copyFileSync(join(item.target, path), join(to, path));
+    }
+    return { to, files: lost };
+}
+
+/**
  * Retira os espelhos carimbados cujo plugin foi desativado ou removido: apaga o intacto e move o
  * alterado para `backups/canvas-mirrors`. A pasta sai de `extensions/` por rename, então um
  * arquivo travado deixa o espelho inteiro no lugar para a próxima passada.
@@ -415,7 +484,7 @@ function retireMirrors(home, plan, opts) {
             if (stillActive) continue;
             const change = mirrorChange(target, pluginRoot, stamp);
             const reason = existsSync(join(pluginRoot, "plugin.json")) ? "plugin-desativado" : "plugin-removido";
-            const aside = join(home, "backups", "canvas-mirrors", `${ent.name}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+            const aside = backupPath(home, ent.name);
             if (!opts.dryRun) {
                 mkdirSync(dirname(aside), { recursive: true });
                 renameSync(target, aside);
@@ -433,7 +502,8 @@ function retireMirrors(home, plan, opts) {
 export function syncCanvases(home, opts = {}) {
     const plan = planSync(home);
     const engine = engineFingerprint();
-    const result = { mirrored: [], adopted: [], skipped: [], protected: [], blocked: [], shadowed: [], pruned: [], errors: [], engine: CANVAS_SYNC_VERSION, engineHash: engine, items: plan };
+    const result = { mirrored: [], adopted: [], backedUp: [], skipped: [], protected: [], blocked: [], shadowed: [], pruned: [], errors: [], engine: CANVAS_SYNC_VERSION, engineHash: engine, items: plan };
+    const notApplied = [];
     for (const item of plan) {
         if (item.status === "dev-protected") { result.protected.push(item.name); continue; }
         if (item.status === "shadowed") { result.shadowed.push({ name: item.name, srcDir: item.srcDir, version: item.version, reason: item.reason }); continue; }
@@ -446,27 +516,42 @@ export function syncCanvases(home, opts = {}) {
         }
         if (item.action === "uptodate" && !opts.force) { result.skipped.push(item.name); continue; }
         if (opts.dryRun) { result.mirrored.push(item.name); if (item.action === "adopt") result.adopted.push(item.name); continue; }
+        const fresh = item.action === "create" || item.action === "adopt";
         try {
-            const orphans = mirrorInto(item.srcDir, item.target, item.action === "adopt");
-            if (orphans && orphans.length) result.pruned.push({ name: item.name, files: orphans });
-            writeFileSync(join(item.target, STAMP), JSON.stringify({
+            const stampText = () => JSON.stringify({
                 source: item.srcDir, version: item.version, action: item.action,
                 syncedAt: new Date().toISOString(), managedBy: "canvas-sync",
                 engine: CANVAS_SYNC_VERSION, engineHash: engine,
                 files: hashTree(item.srcDir),
                 ...(item.guard ? { guard: item.guard.reason } : {}),
                 ...(item.ambiguous ? { ambiguousSources: item.ambiguous } : {}),
-            }, null, 2));
+            }, null, 2);
+            if (fresh) {
+                const { placed, backup } = placeMirror(home, item, stampText());
+                if (backup) result.backedUp.push({ name: item.name, to: backup });
+                if (!placed) { result.skipped.push(item.name); continue; }
+            } else {
+                const kept = keepEdits(home, item);
+                if (kept) result.backedUp.push({ name: item.name, ...kept });
+                const orphans = mirrorInto(item.srcDir, item.target);
+                if (orphans.length) result.pruned.push({ name: item.name, files: orphans });
+                writeFileSync(join(item.target, STAMP), stampText());
+            }
             result.mirrored.push(item.name);
             if (item.action === "adopt") result.adopted.push(item.name);
         } catch (e) {
-            result.errors.push({ name: item.name, error: String(e?.message || e) });
+            const failure = { name: item.name, error: String(e?.message || e) };
+            result.errors.push(failure);
+            notApplied.push({ ...failure, verb: fresh ? "instalei" : "atualizei" });
         }
     }
     const { retired, errors } = retireMirrors(home, plan, opts);
     result.retired = retired;
     result.errors.push(...errors);
-    if (!opts.dryRun) emitRetireAlert(retired, errors);
+    if (!opts.dryRun) {
+        emitBackupAlert(result.backedUp, notApplied);
+        emitRetireAlert(retired, errors);
+    }
     return result;
 }
 
@@ -476,6 +561,20 @@ export function emitRestartAlert(mirrored) {
     if (!Array.isArray(mirrored) || mirrored.length === 0) return;
     const n = mirrored.length;
     const msg = `\u26A0\uFE0F canvas-sync: ${n} canvas ${n === 1 ? "novo/atualizado" : "novos/atualizados"} (${mirrored.join(", ")}). Reinicie o app para carregar.`;
+    try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
+}
+
+/** Aviso visível do que foi para backups numa adoção ou atualização e do que não pôde ser aplicado. */
+export function emitBackupAlert(backedUp = [], failures = []) {
+    const parts = [];
+    for (const b of backedUp) {
+        parts.push(b.files
+            ? `${b.name} atualizado; o que foi alterado no espelho (${b.files.join(", ")}) está em ${b.to}.`
+            : `${b.name}: pasta sem carimbo adotada; o conteúdo anterior foi movido para ${b.to}.`);
+    }
+    for (const f of failures) parts.push(`não ${f.verb} ${f.name} (${f.error}); a pasta ficou como estava.`);
+    if (!parts.length) return;
+    const msg = `\u26A0\uFE0F canvas-sync: ${parts.join(" ")}`;
     try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
 }
 
@@ -502,7 +601,7 @@ export function runAsHook() {
     let result = null, line;
     try {
         result = syncCanvases(home, {});
-        line = JSON.stringify({ at: new Date().toISOString(), v: CANVAS_SYNC_VERSION, engineHash: engineFingerprint(), mirrored: result.mirrored, skipped: result.skipped, blocked: result.blocked, shadowed: result.shadowed, pruned: result.pruned, retired: result.retired, unmanaged: result.unmanaged, errors: result.errors });
+        line = JSON.stringify({ at: new Date().toISOString(), v: CANVAS_SYNC_VERSION, engineHash: engineFingerprint(), mirrored: result.mirrored, backedUp: result.backedUp, skipped: result.skipped, blocked: result.blocked, shadowed: result.shadowed, pruned: result.pruned, retired: result.retired, unmanaged: result.unmanaged, errors: result.errors });
     } catch (e) {
         line = JSON.stringify({ at: new Date().toISOString(), fatal: String(e?.message || e) });
     }

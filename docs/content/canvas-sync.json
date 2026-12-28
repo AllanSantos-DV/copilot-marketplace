@@ -82,7 +82,7 @@
             },
             {
               "title": "Marca com stamp",
-              "text": "Grava `.canvas-sync.json`; é idempotente. Pasta sem stamp com o mesmo nome é adotada, salvo com `.canvas-sync-ignore`."
+              "text": "Grava `.canvas-sync.json`; é idempotente. Pasta sem stamp com o mesmo nome é adotada, e o conteúdo anterior vai antes para `~/.copilot/backups/canvas-mirrors/`; salvo com `.canvas-sync-ignore`. O que foi alterado num espelho também é guardado antes de atualizar."
             },
             {
               "title": "Confere a versao antes de escrever",

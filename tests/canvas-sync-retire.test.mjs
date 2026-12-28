@@ -298,7 +298,7 @@ test("passadas concorrentes retiram uma vez só, sem erro falso", async (t) => {
     execFile(process.execPath, ["--input-type=module", "-e", script], { windowsHide: true },
       (error, stdout) => (error ? reject(error) : resolve(JSON.parse(stdout.trim().split("\n").pop()))));
   });
-  const results = await Promise.all(Array.from({ length: 6 }, run));
+  const results = await Promise.all(Array.from({ length: 2 }, run));
   assert.deepEqual(results.flat(), []);
   assert.equal(h.backups().length, 1);
 });

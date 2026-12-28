@@ -27,10 +27,10 @@
 - [x] **README, página e AGENTS §4.3 descrevem a adoção de pasta sem stamp** (opt-out:
   `.canvas-sync-ignore`), como o motor faz.
 
-- [ ] **A adoção de pasta sem carimbo apaga o conteúdo sem backup** (`plugins/canvas-sync/sync.mjs`, `mirrorInto`
-  com `clean`): arquivo que só existe na pasta adotada em `~/.copilot/extensions/` se perde. A retirada já guarda
-  em `backups/canvas-mirrors/`; a adoção deve guardar do mesmo jeito. Reproduzido na revisão da 0.7.0; o
-  comportamento é anterior a ela.
+- [x] **Adoção e atualização de espelho apagavam conteúdo do usuário sem backup.** Na adoção, a pasta sem
+  carimbo vai para `backups/canvas-mirrors/` antes de o espelho entrar, e fica como está se não puder ser
+  movida. Na atualização, o que foi alterado ou criado no espelho é copiado para lá antes; se a cópia falhar,
+  o espelho não é atualizado. A sessão avisa nos três casos. Teste: `tests/canvas-sync-backup.test.mjs`.
 
 ## Fora deste repositório
 
