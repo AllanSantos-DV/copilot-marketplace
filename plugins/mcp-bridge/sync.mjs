@@ -447,6 +447,7 @@ export function syncCanvases(home, opts = {}) {
     const { retired, errors } = retireMirrors(home, plan, opts);
     result.retired = retired;
     result.errors.push(...errors);
+    if (!opts.dryRun) emitRetireAlert(retired);
     return result;
 }
 
@@ -483,10 +484,7 @@ export function runAsHook() {
         mkdirSync(logDir, { recursive: true });
         appendFileSync(join(logDir, "last-run.log"), line + "\n");
     } catch {}
-    if (result) {
-        emitRestartAlert(result.mirrored);
-        emitRetireAlert(result.retired);
-    }
+    if (result) emitRestartAlert(result.mirrored);
 }
 
 // Executado direto? (node sync.mjs)

@@ -189,6 +189,19 @@ test("sobra _direct sem registro não mantém vivo um plugin desativado", (t) =>
   assert.equal(existsSync(h.mirror("demo")), false);
 });
 
+test("chamado como módulo, o motor escreve a linha visível com o motivo e o destino", (t) => {
+  const h = mirrored(t);
+  writeFileSync(join(h.mirror("demo"), "extension.mjs"), "// editado\n");
+  h.enable({ [`demo@${MP}`]: false });
+  const write = t.mock.method(process.stdout, "write", () => true);
+  syncCanvases(h.home);
+  const lines = write.mock.calls.map((c) => String(c.arguments[0])).filter((s) => s.startsWith('{"type":"progress"'));
+  write.mock.restore();
+  assert.equal(lines.length, 1);
+  const { message } = JSON.parse(lines[0]);
+  assert.match(message, /demo \(plugin desativado\), guardado em .*canvas-mirrors.*: extension\.mjs alterado/);
+});
+
 test("dryRun relata a retirada sem mexer no disco", (t) => {
   const h = mirrored(t);
   h.enable({ [`demo@${MP}`]: false });
