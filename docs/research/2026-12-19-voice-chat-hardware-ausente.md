@@ -93,3 +93,20 @@ Hipótese que testei e **refutei**: painel que conecta depois da desistência fi
 
 ## Integridade
 Antes/depois (tamanho, mtime, sha256) de `.copilot\voice-chat-data\{settings,python-path,update-state}.json`, `.copilot\config.json`, `.copilot\settings.json`, `AppData\Local\vox-engine\cli.json`, `.copilot\vox\mic.lock` (ausente): idêntico. `git status` do repositório limpo antes deste arquivo; `plugins/` sem diff. `vcproof-home` apagado ao final; scripts de reprodução ficam em `%TEMP%\vcproof\` (`run_worker.py`, `run_node.py`, `stub_vox_daemon.py`, `race_trials.py`, `late_join.mjs`).
+
+## Repetição do caminho de captura em 2026-12-28
+
+Mesma versão (2.3.21), mesmo método, perfil temporário vazio e daemon substituto que responde `devices` com
+`input: []`; `sounddevice` não importável. Desta vez o painel foi aberto num Edge headless mudo e o botão foi
+segurado duas vezes. Sem crash, sem espera sem fim: o worker respondeu `ping` depois da falha e cada tentativa voltou
+a "Pronto" ao soltar.
+
+| Captura no motor substituto | O que o painel mostra |
+|---|---|
+| recusa (`mic_open_failed`) | "Pronto", botão ativo; ao segurar, banner `conexão de captura caiu`, dica "Não captei sua voz. Fale mais perto do microfone." e "(sem áudio do microfone)" |
+| aceita e não entrega som | "Pronto", botão ativo, sem banner; dica "Não captei sua voz. Fale mais perto do microfone." |
+
+O worker diz o que falta, `{"event": "mic", "ok": false, "name": "", "reason": "Nenhum microfone de entrada
+disponível."}`, e o painel não mostra (D1). Na recusa, o log da extensão traz
+`worker/capture error: code=capture_lost fatal=false msg=conexão de captura caiu` (D4). D1 e D4 continuam no código
+vendado. Não exercitado: a resposta do vox-engine real sem dispositivo.
