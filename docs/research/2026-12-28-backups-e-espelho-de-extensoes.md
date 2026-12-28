@@ -50,9 +50,6 @@ Fontes: `plugins/canvas-sync/sync.mjs`, `tests/canvas-sync-retire.test.mjs`, `~/
   neural-link continuam `enabled`: ele só reconcilia ao instalar, calibrar ou quando a pasta de hooks muda
   (`discovery.js`, `autoRegister`), e até lá registra `non-existent script path` no log a cada evento, sem
   executar nada.
-- Não exercitado em sessão real: a reativação trazendo o espelho de volta (coberta por teste; exigiria
-  mudar o que o dono desativou) e a linha visível da retirada (a sessão real que retirou rodou o build
-  anterior a ela; coberta por teste).
 
 Quando um espelho sai:
 
@@ -62,11 +59,40 @@ Quando um espelho sai:
   legível nada é retirado.
 - Retirada que falha deixa o espelho e escreve a linha visível; a passada seguinte tenta de novo.
 
-Limitação de transição: o `mcp-bridge` instalado roda o próprio `sync.mjs` (0.6.0) até ser atualizado. Esse
-motor pode regravar o espelho de uma instalação direta desativada, que o 0.7.0 volta a retirar.
+## Nenhum conteúdo do usuário é apagado
 
-Ensaio no `~/.copilot` real e sessão nova com o motor final: cinco boots, nada retirado, nada espelhado,
-sem erros.
+- Adoção: a pasta sem carimbo vai inteira, por `rename`, para `backups/canvas-mirrors/`; o espelho é montado
+  fora de `extensions/` e entra pronto.
+- Atualização: cada arquivo que sai do espelho é movido antes de ser olhado e só é apagado se era o que o
+  `canvas-sync` gravou. Uma falha no meio devolve tudo ao lugar.
+- Link ou junction dentro do espelho, ou no lugar dele, não é atravessado: fica como está e a sessão avisa.
+- Uma trava por espelho impede dois boots de mexer nele ao mesmo tempo. Uma passada morta no meio deixa uma
+  marca, e a seguinte diz onde o conteúdo ficou.
+- Carimbo anterior à 0.7.0 não lista os arquivos: na primeira atualização, o que mudou vai para backups e o
+  aviso diz que não dá para saber o que o usuário alterou.
+
+## Reativação e linha visível em perfil limpo
+
+Perfil Copilot vazio em pasta temporária, marketplace descartável servido em `127.0.0.1` e sessões
+`copilot -p` (CLI 1.0.129).
+
+- Marketplace de pasta local é carregado ao vivo, sem cópia para `installed-plugins/`; o ensaio precisa de um
+  remoto git.
+- A saída do `-p` não traz os eventos de hook. O texto foi capturado por um hook que grava o stdout do
+  `boot.mjs`.
+- Plugin desligado não roda o próprio hook: sem o neural-link, a retirada depende do boot de outro plugin. O
+  ensaio usou um segundo plugin descartável para isso.
+- Desligado: `canvas-sync: espelho retirado de probe-canvas (plugin desativado), guardado em <backups>:
+  nota2.txt criado no espelho. Reinicie o app para descarregar.`
+- Religado: o espelho voltou, com `canvas-sync: 1 canvas novo/atualizado (probe-canvas). Reinicie o app para
+  carregar.`
+
+## O motor do mcp-bridge
+
+O `mcp-bridge` roda o próprio `sync.mjs`. A cópia vendada aqui segue o `canvas-sync` (`tools/sync-boot.mjs`), mas a
+publicação da origem (`mcp-bridge-copilot-extension`) copia `plugin/` inteiro por cima, e o `plugin/sync.mjs` de
+lá é o 0.6.0. A origem precisa trocar esse arquivo antes de publicar a 0.2.12. Até lá, o motor antigo pode
+regravar o espelho de uma instalação direta desativada.
 
 ## Sobra `voice-chat.bak-2.3.6`
 
