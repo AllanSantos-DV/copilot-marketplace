@@ -27,6 +27,11 @@
 - [x] **README, página e AGENTS §4.3 descrevem a adoção de pasta sem stamp** (opt-out:
   `.canvas-sync-ignore`), como o motor faz.
 
+- [ ] **A adoção de pasta sem carimbo apaga o conteúdo sem backup** (`plugins/canvas-sync/sync.mjs`, `mirrorInto`
+  com `clean`): arquivo que só existe na pasta adotada em `~/.copilot/extensions/` se perde. A retirada já guarda
+  em `backups/canvas-mirrors/`; a adoção deve guardar do mesmo jeito. Reproduzido na revisão da 0.7.0; o
+  comportamento é anterior a ela.
+
 ## Fora deste repositório
 
 `copilot-voice/publish.ps1` não roda `docs/build.mjs` antes do `gate mark` (linha ~123). A correção

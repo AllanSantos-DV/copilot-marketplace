@@ -18,7 +18,7 @@ O guia de publicação completo é o [AGENTS.md](AGENTS.md); o mapa do repositó
 
 ## Backups no ambiente real
 
-Backup de plugin ou de extensão vai para `~/.copilot/backups/<nome>-<data>`, nunca para dentro de `~/.copilot/installed-plugins/` ou `~/.copilot/extensions/`: tudo que está nessas duas pastas conta como origem instalada, para o app e para as guardas de inicialização.
+Backup de plugin ou de extensão vai para `~/.copilot/backups/<nome>-<data>` (o `canvas-sync` usa a subpasta `canvas-mirrors/`), nunca para dentro de `~/.copilot/installed-plugins/` ou `~/.copilot/extensions/`: tudo que está nessas duas pastas conta como origem instalada, para o app e para as guardas de inicialização.
 
 ## Commits
 

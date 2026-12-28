@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
+import { execFile } from "node:child_process";
 import { syncCanvases } from "../plugins/canvas-sync/sync.mjs";
 
 const MP = "copilot-marketplace";
@@ -208,4 +209,96 @@ test("dryRun relata a retirada sem mexer no disco", (t) => {
   const r = syncCanvases(h.home, { dryRun: true });
   assert.equal(r.retired[0].name, "demo");
   assert.equal(existsSync(h.mirror("demo")), true);
+});
+
+/** Home com a instalação direta `owner--demo` (plugin `demo`) já espelhada. */
+function directMirrored(t) {
+  const h = makeHome(t);
+  const dir = h.directDir("owner--demo");
+  h.install(dir, "demo");
+  h.enable({});
+  h.config([{ name: "demo", cache_path: dir, enabled: true }]);
+  syncCanvases(h.home);
+  return { h, dir };
+}
+
+/** Linhas visíveis que o motor escreveu durante `run`. */
+function progressLines(t, run) {
+  const spy = t.mock.method(process.stdout, "write", () => true);
+  try { run(); } finally { spy.mock.restore(); }
+  return spy.mock.calls.map((c) => String(c.arguments[0])).filter((s) => s.startsWith('{"type":"progress"'));
+}
+
+for (const [caso, arranjar] of [
+  ["ausente", (h) => rmSync(join(h.home, "config.json"))],
+  ["ilegível", (h) => writeFileSync(join(h.home, "config.json"), "{ quebrado")],
+]) {
+  test(`config.json ${caso}: chave homônima desativada não retira a instalação direta`, (t) => {
+    const { h } = directMirrored(t);
+    arranjar(h);
+    h.enable({ [`demo@${MP}`]: false });
+    const r = syncCanvases(h.home);
+    assert.deepEqual(r.retired, []);
+    assert.equal(existsSync(h.mirror("demo")), true);
+  });
+}
+
+test("instalação direta ligada com a pasta momentaneamente ausente mantém o espelho", (t) => {
+  const { h, dir } = directMirrored(t);
+  rmSync(dir, { recursive: true });
+  const r = syncCanvases(h.home);
+  assert.deepEqual(r.retired, []);
+  assert.equal(existsSync(h.mirror("demo")), true);
+});
+
+test("instalação direta removida (sem pasta e sem registro) tem o espelho retirado", (t) => {
+  const { h, dir } = directMirrored(t);
+  rmSync(dir, { recursive: true });
+  h.config([]);
+  const r = syncCanvases(h.home);
+  assert.deepEqual(r.retired.map((x) => [x.name, x.reason]), [["demo", "plugin-removido"]]);
+});
+
+test("enabledPlugins sem a chave, com a pasta do plugin presente, não retira", (t) => {
+  const h = mirrored(t);
+  h.enable({});
+  const r = syncCanvases(h.home);
+  assert.deepEqual(r.retired, []);
+  assert.equal(existsSync(h.mirror("demo")), true);
+});
+
+test("retirada que falha deixa o espelho e escreve a linha visível", (t) => {
+  const h = mirrored(t);
+  write(join(h.home, "backups"), "não é pasta");
+  h.enable({ [`demo@${MP}`]: false });
+  let r;
+  const lines = progressLines(t, () => { r = syncCanvases(h.home); });
+  assert.equal(existsSync(h.mirror("demo")), true);
+  assert.equal(r.errors[0].name, "demo");
+  assert.match(JSON.parse(lines[0]).message, /retirada de espelho falhou \(demo: /);
+});
+
+test("extensions ilegível vira erro relatado, sem abortar a passada", (t) => {
+  const h = makeHome(t);
+  write(join(h.home, "extensions"), "não é pasta");
+  h.enable({});
+  const r = syncCanvases(h.home);
+  assert.equal(r.errors[0].name, "extensions");
+});
+
+test("passadas concorrentes retiram uma vez só, sem erro falso", async (t) => {
+  const h = mirrored(t);
+  for (let i = 0; i < 300; i++) write(join(h.mirror("demo"), "extra", `${i}.txt`), "x".repeat(4096));
+  h.enable({ [`demo@${MP}`]: false });
+  const engine = new URL("../plugins/canvas-sync/sync.mjs", import.meta.url).href;
+  const script = `const { syncCanvases } = await import(${JSON.stringify(engine)});
+    const r = syncCanvases(${JSON.stringify(h.home)});
+    process.stdout.write("\\n" + JSON.stringify(r.errors));`;
+  const run = () => new Promise((resolve, reject) => {
+    execFile(process.execPath, ["--input-type=module", "-e", script], { windowsHide: true },
+      (error, stdout) => (error ? reject(error) : resolve(JSON.parse(stdout.trim().split("\n").pop()))));
+  });
+  const results = await Promise.all(Array.from({ length: 6 }, run));
+  assert.deepEqual(results.flat(), []);
+  assert.equal(h.backups().length, 1);
 });

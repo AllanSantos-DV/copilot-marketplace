@@ -161,24 +161,39 @@ export function readPluginStates(home) {
     return { known: true, enabled, disabled };
 }
 
-/** Liga/desliga das instalações diretas, que só o config.json registra: pasta em `_direct` -> ligada. */
+/**
+ * Liga/desliga das instalações diretas, que só o config.json registra: pasta em `_direct` -> ligada.
+ * `null` quando não há registro legível.
+ */
 function readDirectStates(home) {
-    const out = new Map();
     let list;
     try {
         const text = readFileSync(join(home, "config.json"), "utf8").replace(/^\s*\/\/.*$/gm, "");
         list = JSON.parse(text).installedPlugins;
-    } catch { return out; }
-    for (const p of Array.isArray(list) ? list : []) {
+    } catch { return null; }
+    if (!Array.isArray(list)) return null;
+    const out = new Map();
+    for (const p of list) {
         const folder = String(p?.cache_path || "").split(/[\\/]/).filter(Boolean).pop();
         if (folder) out.set(folder, p.enabled !== false);
     }
     return out;
 }
 
-/** O config.json decide pela pasta; sobra sem registro nele segue o que o settings.json diz do nome. */
-function isDirectDisabled(folder, name, states, directStates) {
-    return directStates.has(folder) ? !directStates.get(folder) : states.disabled.has(name);
+/**
+ * O config.json decide pela pasta; sobra sem registro nele segue o que o settings.json diz do nome.
+ * Sem registro legível nada é dado como desativado.
+ */
+function isDirectActive(folder, name, pluginRoot, states, directStates) {
+    if (!directStates) return true;
+    if (directStates.has(folder)) return directStates.get(folder);
+    return existsSync(pluginRoot) && !states.disabled.has(name);
+}
+
+/** Na vitrine, sai só o desativado explícito ou o que sumiu tanto do settings.json quanto do disco. */
+function isMarketplaceActive(name, pluginRoot, states) {
+    if (states.enabled.has(name)) return true;
+    return !states.disabled.has(name) && existsSync(join(pluginRoot, "plugin.json"));
 }
 
 export function extensionDirsFor(pluginJson) {
@@ -230,7 +245,7 @@ export function planSync(home) {
     const states = readPluginStates(home);
     const directStates = readDirectStates(home);
     for (const d of readDirectInstalls(installedRoot)) {
-        if (seen.has(d.pdir) || isDirectDisabled(basename(d.pdir), d.name, states, directStates)) continue;
+        if (seen.has(d.pdir) || !isDirectActive(basename(d.pdir), d.name, d.pdir, states, directStates)) continue;
         work.push(d);
         seen.add(d.pdir);
     }
@@ -378,10 +393,13 @@ function retireMirrors(home, plan, opts) {
     if (states.error) errors.push({ name: "settings.json", error: states.error });
     const extRoot = join(home, "extensions");
     if (!states.known || !existsSync(extRoot)) return { retired, errors };
+    let entries;
+    try { entries = readdirSync(extRoot, { withFileTypes: true }); }
+    catch (e) { return { retired, errors: [...errors, { name: "extensions", error: String(e?.message || e) }] }; }
     const installedRoot = join(home, "installed-plugins");
     const directStates = readDirectStates(home);
     const wanted = new Set(plan.map((i) => i.name));
-    for (const ent of readdirSync(extRoot, { withFileTypes: true })) {
+    for (const ent of entries) {
         if (!ent.isDirectory() || wanted.has(ent.name)) continue;
         const target = join(extRoot, ent.name);
         if (!existsSync(join(target, STAMP)) || existsSync(join(target, IGNORE_MARKER))) continue;
@@ -392,8 +410,8 @@ function retireMirrors(home, plan, opts) {
             if (!folder || marketplace === ".." || isAbsolute(rel)) continue;
             const pluginRoot = join(installedRoot, marketplace, folder);
             const stillActive = marketplace === "_direct"
-                ? existsSync(pluginRoot) && !isDirectDisabled(folder, ent.name, states, directStates)
-                : states.enabled.has(folder);
+                ? isDirectActive(folder, ent.name, pluginRoot, states, directStates)
+                : isMarketplaceActive(folder, pluginRoot, states);
             if (stillActive) continue;
             const change = mirrorChange(target, pluginRoot, stamp);
             const reason = existsSync(join(pluginRoot, "plugin.json")) ? "plugin-desativado" : "plugin-removido";
@@ -405,6 +423,7 @@ function retireMirrors(home, plan, opts) {
             }
             retired.push({ name: ent.name, reason, ...(change ? { action: "moved", detail: change, to: aside } : { action: "removed" }) });
         } catch (e) {
+            if (e?.code === "ENOENT" && !existsSync(target)) continue;
             errors.push({ name: ent.name, error: String(e?.message || e) });
         }
     }
@@ -447,7 +466,7 @@ export function syncCanvases(home, opts = {}) {
     const { retired, errors } = retireMirrors(home, plan, opts);
     result.retired = retired;
     result.errors.push(...errors);
-    if (!opts.dryRun) emitRetireAlert(retired);
+    if (!opts.dryRun) emitRetireAlert(retired, errors);
     return result;
 }
 
@@ -460,11 +479,19 @@ export function emitRestartAlert(mirrored) {
     try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
 }
 
-/** Aviso visível dos espelhos retirados e, quando o conteúdo foi preservado, onde ficou e por quê. */
-export function emitRetireAlert(retired) {
-    if (!Array.isArray(retired) || retired.length === 0) return;
-    const lines = retired.map((r) => `${r.name} (${r.reason.replace("-", " ")})${r.to ? `, guardado em ${r.to}: ${r.detail}` : ""}`);
-    const msg = `\u26A0\uFE0F canvas-sync: espelho retirado de ${lines.join("; ")}. Reinicie o app para descarregar.`;
+/** Aviso visível dos espelhos retirados (e onde o conteúdo preservado ficou) e das retiradas que falharam. */
+export function emitRetireAlert(retired = [], errors = []) {
+    const parts = [];
+    if (retired.length) {
+        const lines = retired.map((r) => `${r.name} (${r.reason.replace("-", " ")})${r.to ? `, guardado em ${r.to}: ${r.detail}` : ""}`);
+        parts.push(`espelho retirado de ${lines.join("; ")}. Reinicie o app para descarregar.`);
+    }
+    if (errors.length) {
+        const failures = errors.map((e) => `${e.name}: ${e.error}`).join("; ");
+        parts.push(`retirada de espelho falhou (${failures}); a próxima passada tenta de novo.`);
+    }
+    if (!parts.length) return;
+    const msg = `\u26A0\uFE0F canvas-sync: ${parts.join(" ")}`;
     try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
 }
 
