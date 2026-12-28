@@ -20,7 +20,10 @@
 - [x] **Filtro por nome, categoria e palavra-chave na vitrine** (`docs/assets/app.js` + `data-*` no `card()`): camada
   opcional por cima da grade, que continua completa sem JS. Teste: `tests/vitrine-filtro.test.mjs`.
 
-**Nada aberto no backlog.**
+- [ ] **Plugin desativado continua com o canvas carregado** (decisão do dono, muda o uso). O `canvas-sync` só
+  processa o que está habilitado e não toca no espelho do que foi desativado: o app segue carregando a cópia
+  antiga de `~/.copilot/extensions/`. Recomendação: ao desativar, o `canvas-sync` retira o espelho que ele mesmo
+  carimbou. Evidência em `docs/research/2026-12-28-backups-e-espelho-de-extensoes.md`.
 
 ## Fora deste repositório
 

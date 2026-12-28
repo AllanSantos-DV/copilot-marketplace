@@ -16,6 +16,10 @@ O guia de publicação completo é o [AGENTS.md](AGENTS.md); o mapa do repositó
 4. Mudou algo em `plugins/<nome>/`: suba `version` no `plugin.json` e no manifesto, rode `node docs/build.mjs` e `node docs/gate.mjs mark <nome>`.
 5. Mescle na `develop`. A `main` só recebe fast-forward da `develop`, com o gate limpo e os testes verdes, e é onde se publica e se cria tag.
 
+## Backups no ambiente real
+
+Backup de plugin ou de extensão vai para `~/.copilot/backups/<nome>-<data>`, nunca para dentro de `~/.copilot/installed-plugins/` ou `~/.copilot/extensions/`: tudo que está nessas duas pastas conta como origem instalada, para o app e para as guardas de inicialização.
+
 ## Commits
 
 Conventional Commits, assunto numa linha, com escopo quando fizer sentido: `fix(gate): ...`. Sem trailer `Co-authored-by` e sem linha "Generated with": o hook global de `commit-msg` remove e o de `pre-push` recusa.
