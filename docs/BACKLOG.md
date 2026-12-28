@@ -20,10 +20,12 @@
 - [x] **Filtro por nome, categoria e palavra-chave na vitrine** (`docs/assets/app.js` + `data-*` no `card()`): camada
   opcional por cima da grade, que continua completa sem JS. Teste: `tests/vitrine-filtro.test.mjs`.
 
-- [ ] **Plugin desativado continua com o canvas carregado** (decisão do dono, muda o uso). O `canvas-sync` só
-  processa o que está habilitado e não toca no espelho do que foi desativado: o app segue carregando a cópia
-  antiga de `~/.copilot/extensions/`. Recomendação: ao desativar, o `canvas-sync` retira o espelho que ele mesmo
-  carimbou. Evidência em `docs/research/2026-12-28-backups-e-espelho-de-extensoes.md`.
+- [x] **Plugin desativado continua com o canvas carregado.** Decidido (Jarvis, 28/12): é defeito, não
+  preferência. O `canvas-sync` 0.7.0 retira o espelho que ele mesmo carimbou quando o plugin é
+  desativado ou removido; o alterado vai para `~/.copilot/backups/canvas-mirrors/`. Teste:
+  `tests/canvas-sync-retire.test.mjs`. Evidência em `docs/research/2026-12-28-backups-e-espelho-de-extensoes.md`.
+- [x] **README, página e AGENTS §4.3 descrevem a adoção de pasta sem stamp** (opt-out:
+  `.canvas-sync-ignore`), como o motor faz.
 
 ## Fora deste repositório
 
@@ -37,6 +39,10 @@ A description do `plugin.json` do copilot-mobile precisa bater com a do manifest
 O copilot-memory ganha uma versão nova no repo de origem (lacunas técnicas apontadas em
 `docs/research/2026-12-19-copilot-memory-familia-boss.md`). Esta vitrine vende essa versão só depois
 do release da origem: vender, subir `version`, atualizar a página, `node docs/build.mjs`, `gate mark`.
+
+O motor 0.7.0 e o `sync.pin.json` novo entram também na origem de action-bridge, copilot-memory,
+copilot-mobile, copilot-remote, mcp-bridge, modo-auto e session-unloader; vender de uma origem sem
+eles faz o `gate check` acusar pin divergente.
 
 `voice-chat` (origem `copilot-voice`), achados da prova de hardware ausente
 (`docs/research/2026-12-19-voice-chat-hardware-ausente.md`): D1 `voice-worker.mjs` sem `case "mic"` (aviso de microfone nunca chega à UI);

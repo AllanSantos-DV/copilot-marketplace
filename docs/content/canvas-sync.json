@@ -8,11 +8,15 @@
     },
     {
       "title": "Idempotente e seguro",
-      "body": "Usa um stamp e nunca sobrescreve uma pasta sem stamp — sua cópia de dev fica intacta."
+      "body": "Usa um stamp para não recopiar. Uma cópia de dev com `.canvas-sync-ignore` fica intacta."
     },
     {
       "title": "Zero passo manual",
       "body": "Cada plugin canvas traz um `boot.mjs` que baixa o canvas-sync sozinho quando ele falta."
+    },
+    {
+      "title": "Retira o que espelhou",
+      "body": "Plugin desativado ou removido perde o espelho no inicio da sessao seguinte. O que foi alterado nele vai para `~/.copilot/backups/`, e reativar traz o espelho de volta."
     },
     {
       "title": "Nunca rebaixa",
@@ -78,11 +82,15 @@
             },
             {
               "title": "Marca com stamp",
-              "text": "Grava `.canvas-sync.json`; é idempotente e nunca sobrescreve uma pasta sem stamp."
+              "text": "Grava `.canvas-sync.json`; é idempotente. Pasta sem stamp com o mesmo nome é adotada, salvo com `.canvas-sync-ignore`."
             },
             {
               "title": "Confere a versao antes de escrever",
-              "text": "A versao semantica e a unica chave de decisao (mtime nunca entra). Entrada mais velha que o stamp e bloqueada; rollback deliberado exige \u0007llowDowngrade explicito."
+              "text": "A versao semantica e a unica chave de decisao (mtime nunca entra). Entrada mais velha que o stamp e bloqueada; rollback deliberado exige `allowDowngrade` explicito."
+            },
+            {
+              "title": "Retira o espelho de quem saiu",
+              "text": "Para cada pasta com stamp cujo plugin foi desativado ou removido: se o conteúdo é o que foi espelhado, a pasta é apagada; se algo foi alterado ou criado nela, vai para `~/.copilot/backups/canvas-mirrors/` e o motivo aparece na sessão. Pasta sem stamp ou com `.canvas-sync-ignore` não é retirada."
             },
             {
               "title": "Registra qual motor escreveu",

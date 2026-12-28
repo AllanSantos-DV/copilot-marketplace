@@ -16,22 +16,24 @@
 //  - DETECÇÃO ANTES DE PREVENÇÃO (0.5.0): o log e o carimbo gravam QUAL motor escreveu
 //    (versão + hash), para que divergência entre cópias do próprio canvas-sync apareça.
 //  - REGRA FIRME: versão semântica é a ÚNICA chave de decisão. mtime JAMAIS entra no `if`.
+//  - RETIRA O QUE É SEU (0.7.0): plugin desativado ou removido perde o espelho carimbado; o que
+//    foi alterado no espelho vai para ~/.copilot/backups. Pasta sem carimbo não é retirada.
 //
 // Uso como módulo: import { syncCanvases } from "./sync.mjs"
 // Uso como script (hook): node sync.mjs  -> roda e loga em ~/.copilot/canvas-sync/last-run.log
 
 import {
     existsSync, readFileSync, readdirSync, mkdirSync,
-    copyFileSync, writeFileSync, appendFileSync, rmSync,
+    copyFileSync, writeFileSync, appendFileSync, rmSync, renameSync,
 } from "node:fs";
-import { join, basename, sep } from "node:path";
+import { join, basename, dirname, relative, isAbsolute, sep } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Versão do canvas-sync. O boot embutido em cada plugin compara esta versão com
 // a do sync em cache e re-baixa quando a vitrine tem uma mais nova (auto-update).
-export const CANVAS_SYNC_VERSION = "0.6.0";
+export const CANVAS_SYNC_VERSION = "0.7.0";
 
 // Impressão digital do PRÓPRIO arquivo em execução. Existiram três cópias divergentes
 // deste motor rodando na mesma máquina (0.3.0 cego para _direct no hook, 0.4.0 no cache)
@@ -129,12 +131,54 @@ export function readEnabledPlugins(home) {
     try { j = JSON.parse(readFileSync(sp, "utf8")); } catch { return []; }
     const out = [];
     for (const [key, val] of Object.entries(j.enabledPlugins || {})) {
-        if (val !== true) continue;
-        const at = key.lastIndexOf("@");
-        if (at <= 0) out.push({ name: key, marketplace: null });
-        else out.push({ name: key.slice(0, at), marketplace: key.slice(at + 1) });
+        if (val === true) out.push(parsePluginKey(key));
     }
     return out;
+}
+
+/** @returns {{name: string, marketplace: string|null}} a chave \`nome@marketplace\` de enabledPlugins, separada. */
+function parsePluginKey(key) {
+    const at = key.lastIndexOf("@");
+    if (at <= 0) return { name: key, marketplace: null };
+    return { name: key.slice(0, at), marketplace: key.slice(at + 1) };
+}
+
+/**
+ * Quem o settings.json liga e desliga. Desativado é o nome com entrada e nenhuma delas `true`.
+ * `known: false` quando não há `enabledPlugins` legível: aí nada pode ser dado como desativado.
+ */
+export function readPluginStates(home) {
+    const unknown = { known: false, enabled: new Set(), disabled: new Set() };
+    const sp = join(home, "settings.json");
+    if (!existsSync(sp)) return unknown;
+    let map;
+    try { map = JSON.parse(readFileSync(sp, "utf8")).enabledPlugins; }
+    catch (e) { return { ...unknown, error: String(e?.message || e) }; }
+    if (!map || typeof map !== "object") return unknown;
+    const entries = Object.entries(map).map(([key, val]) => [parsePluginKey(key).name, val === true]);
+    const enabled = new Set(entries.filter(([, on]) => on).map(([name]) => name));
+    const disabled = new Set(entries.filter(([name, on]) => !on && !enabled.has(name)).map(([name]) => name));
+    return { known: true, enabled, disabled };
+}
+
+/** Liga/desliga das instalações diretas, que só o config.json registra: pasta em `_direct` -> ligada. */
+function readDirectStates(home) {
+    const out = new Map();
+    let list;
+    try {
+        const text = readFileSync(join(home, "config.json"), "utf8").replace(/^\s*\/\/.*$/gm, "");
+        list = JSON.parse(text).installedPlugins;
+    } catch { return out; }
+    for (const p of Array.isArray(list) ? list : []) {
+        const folder = String(p?.cache_path || "").split(/[\\/]/).filter(Boolean).pop();
+        if (folder) out.set(folder, p.enabled !== false);
+    }
+    return out;
+}
+
+/** O config.json decide pela pasta; sobra sem registro nele segue o que o settings.json diz do nome. */
+function isDirectDisabled(folder, name, states, directStates) {
+    return directStates.has(folder) ? !directStates.get(folder) : states.disabled.has(name);
 }
 
 export function extensionDirsFor(pluginJson) {
@@ -183,7 +227,13 @@ export function planSync(home) {
     const work = [];
     for (const { name, marketplace } of readEnabledPlugins(home)) work.push({ name, pdir: findPluginDir(installedRoot, name, marketplace) });
     const seen = new Set(work.map((w) => w.pdir).filter(Boolean));
-    for (const d of readDirectInstalls(installedRoot)) { if (!seen.has(d.pdir)) { work.push(d); seen.add(d.pdir); } }
+    const states = readPluginStates(home);
+    const directStates = readDirectStates(home);
+    for (const d of readDirectInstalls(installedRoot)) {
+        if (seen.has(d.pdir) || isDirectDisabled(basename(d.pdir), d.name, states, directStates)) continue;
+        work.push(d);
+        seen.add(d.pdir);
+    }
     for (const { name, pdir } of work) {
         if (!pdir) { plan.push({ name, status: "missing" }); continue; }
         let pj;
@@ -277,6 +327,90 @@ function mirrorInto(srcDir, target, clean) {
   return clean ? [] : pruneOrphans(srcDir, target);
 }
 
+/** Tudo que não é pasta sob \`dir\`, com caminho relativo, ignorando os nomes em \`skip\`. */
+function listEntries(dir, skip, rel = "", out = []) {
+    for (const ent of readdirSync(join(dir, rel), { withFileTypes: true })) {
+        if (skip.has(ent.name)) continue;
+        const child = rel ? `${rel}/${ent.name}` : ent.name;
+        if (ent.isDirectory()) listEntries(dir, skip, child, out);
+        else out.push({ path: child, isFile: ent.isFile() });
+    }
+    return out;
+}
+
+const sha256File = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+
+/** sha256 de cada arquivo que `copyDir` leva de `dir`. */
+function hashTree(dir) {
+    const files = listEntries(dir, SKIP_ENTRIES).filter((e) => e.isFile);
+    return Object.fromEntries(files.map((e) => [e.path, sha256File(join(dir, e.path))]));
+}
+
+/**
+ * O que no espelho difere do que o canvas-sync gravou nele; `null` quando está intacto.
+ * Carimbo sem lista de arquivos só se confere contra a origem na mesma versão.
+ */
+function mirrorChange(target, pluginRoot, stamp) {
+    let expected = stamp.files;
+    if (!expected) {
+        let installed = null;
+        try { installed = JSON.parse(readFileSync(join(pluginRoot, "plugin.json"), "utf8")).version; } catch {}
+        if (!installed || String(installed) !== stamp.version) return "conteúdo sem como conferir (carimbo antigo)";
+        expected = hashTree(stamp.source);
+    }
+    const missing = new Set(Object.keys(expected));
+    for (const { path, isFile } of listEntries(target, new Set([STAMP]))) {
+        if (!isFile || !missing.delete(path)) return `${path} criado no espelho`;
+        if (sha256File(join(target, path)) !== expected[path]) return `${path} alterado`;
+    }
+    const [gone] = missing;
+    return gone ? `${gone} apagado` : null;
+}
+
+/**
+ * Retira os espelhos carimbados cujo plugin foi desativado ou removido: apaga o intacto e move o
+ * alterado para `backups/canvas-mirrors`. A pasta sai de `extensions/` por rename, então um
+ * arquivo travado deixa o espelho inteiro no lugar para a próxima passada.
+ */
+function retireMirrors(home, plan, opts) {
+    const retired = [], errors = [];
+    const states = readPluginStates(home);
+    if (states.error) errors.push({ name: "settings.json", error: states.error });
+    const extRoot = join(home, "extensions");
+    if (!states.known || !existsSync(extRoot)) return { retired, errors };
+    const installedRoot = join(home, "installed-plugins");
+    const directStates = readDirectStates(home);
+    const wanted = new Set(plan.map((i) => i.name));
+    for (const ent of readdirSync(extRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory() || wanted.has(ent.name)) continue;
+        const target = join(extRoot, ent.name);
+        if (!existsSync(join(target, STAMP)) || existsSync(join(target, IGNORE_MARKER))) continue;
+        try {
+            const stamp = JSON.parse(readFileSync(join(target, STAMP), "utf8"));
+            const rel = relative(installedRoot, String(stamp.source));
+            const [marketplace, folder] = rel.split(sep);
+            if (!folder || marketplace === ".." || isAbsolute(rel)) continue;
+            const pluginRoot = join(installedRoot, marketplace, folder);
+            const stillActive = marketplace === "_direct"
+                ? existsSync(pluginRoot) && !isDirectDisabled(folder, ent.name, states, directStates)
+                : states.enabled.has(folder);
+            if (stillActive) continue;
+            const change = mirrorChange(target, pluginRoot, stamp);
+            const reason = existsSync(join(pluginRoot, "plugin.json")) ? "plugin-desativado" : "plugin-removido";
+            const aside = join(home, "backups", "canvas-mirrors", `${ent.name}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
+            if (!opts.dryRun) {
+                mkdirSync(dirname(aside), { recursive: true });
+                renameSync(target, aside);
+                if (!change) rmSync(aside, { recursive: true, force: true });
+            }
+            retired.push({ name: ent.name, reason, ...(change ? { action: "moved", detail: change, to: aside } : { action: "removed" }) });
+        } catch (e) {
+            errors.push({ name: ent.name, error: String(e?.message || e) });
+        }
+    }
+    return { retired, errors };
+}
+
 export function syncCanvases(home, opts = {}) {
     const plan = planSync(home);
     const engine = engineFingerprint();
@@ -300,6 +434,7 @@ export function syncCanvases(home, opts = {}) {
                 source: item.srcDir, version: item.version, action: item.action,
                 syncedAt: new Date().toISOString(), managedBy: "canvas-sync",
                 engine: CANVAS_SYNC_VERSION, engineHash: engine,
+                files: hashTree(item.srcDir),
                 ...(item.guard ? { guard: item.guard.reason } : {}),
                 ...(item.ambiguous ? { ambiguousSources: item.ambiguous } : {}),
             }, null, 2));
@@ -309,6 +444,9 @@ export function syncCanvases(home, opts = {}) {
             result.errors.push({ name: item.name, error: String(e?.message || e) });
         }
     }
+    const { retired, errors } = retireMirrors(home, plan, opts);
+    result.retired = retired;
+    result.errors.push(...errors);
     return result;
 }
 
@@ -321,6 +459,14 @@ export function emitRestartAlert(mirrored) {
     try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
 }
 
+/** Aviso visível dos espelhos retirados e, quando o conteúdo foi preservado, onde ficou e por quê. */
+export function emitRetireAlert(retired) {
+    if (!Array.isArray(retired) || retired.length === 0) return;
+    const lines = retired.map((r) => `${r.name} (${r.reason.replace("-", " ")})${r.to ? `, guardado em ${r.to}: ${r.detail}` : ""}`);
+    const msg = `\u26A0\uFE0F canvas-sync: espelho retirado de ${lines.join("; ")}. Reinicie o app para descarregar.`;
+    try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
+}
+
 // Runner do hook: roda o sync e loga em arquivo (NUNCA em stdout, exceto o
 // progress message do alerta). Nunca lança: um hook não pode quebrar a sessão.
 export function runAsHook() {
@@ -328,7 +474,7 @@ export function runAsHook() {
     let result = null, line;
     try {
         result = syncCanvases(home, {});
-        line = JSON.stringify({ at: new Date().toISOString(), v: CANVAS_SYNC_VERSION, engineHash: engineFingerprint(), mirrored: result.mirrored, skipped: result.skipped, blocked: result.blocked, shadowed: result.shadowed, pruned: result.pruned, unmanaged: result.unmanaged, errors: result.errors });
+        line = JSON.stringify({ at: new Date().toISOString(), v: CANVAS_SYNC_VERSION, engineHash: engineFingerprint(), mirrored: result.mirrored, skipped: result.skipped, blocked: result.blocked, shadowed: result.shadowed, pruned: result.pruned, retired: result.retired, unmanaged: result.unmanaged, errors: result.errors });
     } catch (e) {
         line = JSON.stringify({ at: new Date().toISOString(), fatal: String(e?.message || e) });
     }
@@ -337,7 +483,10 @@ export function runAsHook() {
         mkdirSync(logDir, { recursive: true });
         appendFileSync(join(logDir, "last-run.log"), line + "\n");
     } catch {}
-    if (result) emitRestartAlert(result.mirrored);
+    if (result) {
+        emitRestartAlert(result.mirrored);
+        emitRetireAlert(result.retired);
+    }
 }
 
 // Executado direto? (node sync.mjs)

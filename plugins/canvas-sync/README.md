@@ -16,8 +16,11 @@ espelha automaticamente os plugins marcados como canvas (campo oficial `extensio
 - Roda como **hook de `SessionStart`** (`node sync.mjs`).
 - Lê `settings.json → enabledPlugins`, filtra os que têm o marcador `extensions`, e
   espelha `installed-plugins/<mp>/<plugin>/` → `extensions/<plugin>/`.
-- **Idempotente** (stamp `.canvas-sync.json`) e **seguro**: nunca sobrescreve uma pasta
-  sem stamp (cópia de desenvolvimento fica intocada).
+- **Idempotente** (stamp `.canvas-sync.json`). Uma pasta sem stamp com o nome do plugin é
+  adotada; para manter uma cópia de desenvolvimento intocada, ponha nela `.canvas-sync-ignore`.
+- **Retira o que espelhou**: plugin desativado ou removido perde o espelho carimbado. O intacto
+  é apagado; o que foi alterado nele vai para `~/.copilot/backups/canvas-mirrors/`, com o motivo
+  na sessão. Reativar traz o espelho de volta. Pasta sem stamp ou com `.canvas-sync-ignore` fica.
 - Cada plugin da vitrine traz um `boot.mjs` que **baixa** o `canvas-sync` desta vitrine
   quando ele ainda não existe na máquina — então o usuário só escolhe o plugin.
 
