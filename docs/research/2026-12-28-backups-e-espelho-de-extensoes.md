@@ -54,6 +54,20 @@ Fontes: `plugins/canvas-sync/sync.mjs`, `tests/canvas-sync-retire.test.mjs`, `~/
   mudar o que o dono desativou) e a linha visível da retirada (a sessão real que retirou rodou o build
   anterior a ela; coberta por teste).
 
+Quando um espelho sai:
+
+- Vitrine: chave em `false` no `settings.json` (é como o CLI grava o desativado), ou chave ausente junto com a
+  pasta do plugin sumida. Chave ausente com a pasta presente não retira.
+- Instalação direta: `enabled: false` no `config.json`, ou sem registro nele e sem pasta. Sem `config.json`
+  legível nada é retirado.
+- Retirada que falha deixa o espelho e escreve a linha visível; a passada seguinte tenta de novo.
+
+Limitação de transição: o `mcp-bridge` instalado roda o próprio `sync.mjs` (0.6.0) até ser atualizado. Esse
+motor pode regravar o espelho de uma instalação direta desativada, que o 0.7.0 volta a retirar.
+
+Ensaio no `~/.copilot` real e sessão nova com o motor final: cinco boots, nada retirado, nada espelhado,
+sem erros.
+
 ## Sobra `voice-chat.bak-2.3.6`
 
 Não está no `config.json` nem no `settings.json` e o `canvas-sync` não a processa (procura a pasta
