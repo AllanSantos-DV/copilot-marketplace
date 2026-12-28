@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync, symlinkSync, lstatSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync, symlinkSync, lstatSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { spawn, spawnSync, execFileSync } from "node:child_process";
@@ -302,4 +303,163 @@ test("espelho travado por um boot vivo é pulado; trava de processo morto não s
   visible(t, () => syncCanvases(h.home));
   assert.equal(h.stamp().version, "2.0.0");
   assert.equal(existsSync(lock), false);
+});
+
+/** Troca `fs[name]` por `impl(original, ...args)` para o motor; devolve a função que desfaz. */
+function faulty(t, name, impl) {
+  const real = fs[name];
+  const spy = t.mock.method(fs, name, (...args) => impl(real, ...args));
+  syncBuiltinESMExports();
+  return () => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  };
+}
+
+/** `visible` com uma falha injetada em `fs[name]` durante a passada. */
+function failing(t, h, name, impl) {
+  const restore = faulty(t, name, impl);
+  try { return visible(t, () => syncCanvases(h.home)); } finally { restore(); }
+}
+
+const noSpace = () => Object.assign(new Error("sem espaço"), { code: "ENOSPC" });
+
+test("cópia que falha pela metade não deixa arquivo truncado no espelho", (t) => {
+  const h = outdated(t);
+  const target = join(h.target, "extension.mjs");
+  writeFileSync(target, "// editado\n");
+  h.release();
+  const { messages } = failing(t, h, "copyFileSync", (real, from, to, mode) => {
+    if (to !== target) return real(from, to, mode);
+    writeFileSync(to, "// vit");
+    throw noSpace();
+  });
+  assert.equal(text(target), "// editado\n");
+  assert.equal(h.stamp().version, "1.0.0");
+  assert.deepEqual(h.backups(), []);
+  assert.match(messages[0], /não atualizei demo .*ficou como estava/);
+});
+
+test("revert que falha devolve o resto e diz o que ficou fora e onde está", (t) => {
+  const h = outdated(t);
+  const target = join(h.target, "extension.mjs");
+  writeFileSync(target, "// editado\n");
+  write(join(h.target, "minhas-notas.txt"), "notas");
+  h.release();
+  const restoreCopy = faulty(t, "copyFileSync", (real, from, to, mode) => {
+    if (to === target) throw noSpace();
+    return real(from, to, mode);
+  });
+  t.after(restoreCopy);
+  const { messages } = failing(t, h, "renameSync", (real, from, to) => {
+    if (to === join(h.target, "minhas-notas.txt")) throw noSpace();
+    return real(from, to);
+  });
+  const [kept] = h.backups().filter((p) => !p.endsWith(".pendente"));
+  assert.equal(text(target), "// editado\n");
+  assert.equal(text(kept, "minhas-notas.txt"), "notas");
+  assert.equal(h.stamp().version, "1.0.0");
+  assert.doesNotMatch(messages[0], /ficou como estava/);
+  assert.ok(messages[0].includes("minhas-notas.txt") && messages[0].includes(kept), messages[0]);
+  assert.equal(existsSync(kept + ".pendente"), false);
+});
+
+test("trava que não pode ser removida não transforma atualização feita em falha", (t) => {
+  const h = outdated(t);
+  writeFileSync(join(h.target, "extension.mjs"), "// editado\n");
+  h.release();
+  const { result, messages } = failing(t, h, "rmSync", (real, path, options) => {
+    if (path.endsWith("demo.lock")) throw noSpace();
+    return real(path, options);
+  });
+  assert.deepEqual([result.mirrored, result.errors], [["demo"], []]);
+  assert.ok(messages[0].includes(result.backedUp[0].to), messages[0]);
+});
+
+test("a passada não apaga a trava que passou a ser de outro processo", (t) => {
+  const h = outdated(t);
+  h.release();
+  const lock = join(h.home, "canvas-sync", "locks", "demo.lock");
+  const theirs = JSON.stringify({ pid: process.ppid, at: Date.now() });
+  failing(t, h, "copyFileSync", (real, from, to, mode) => {
+    writeFileSync(lock, theirs);
+    return real(from, to, mode);
+  });
+  assert.equal(text(lock), theirs);
+});
+
+test("carimbo que subiu depois do planejamento não é rebaixado", (t) => {
+  const h = outdated(t);
+  h.release();
+  const stampPath = join(h.target, ".canvas-sync.json");
+  const newer = JSON.stringify({ ...h.stamp(), version: "3.0.0" });
+  failing(t, h, "writeFileSync", (real, path, data, options) => {
+    if (String(path).endsWith("demo.lock")) real(stampPath, newer);
+    return real(path, data, options);
+  });
+  assert.equal(h.stamp().version, "3.0.0");
+  assert.equal(text(h.target, "extension.mjs"), "// vitrine\n");
+});
+
+test("marca vazia de uma queda de energia é anunciada", (t) => {
+  const h = unstamped(t);
+  const left = join(h.home, "backups", "canvas-mirrors", "demo-antigo");
+  write(join(left, "extension.mjs"), "// guardado\n");
+  writeFileSync(left + ".pendente", "");
+  const { messages } = visible(t, () => syncCanvases(h.home));
+  assert.ok(messages.some((m) => m.includes("interrompida") && m.includes(left)), messages.join("|"));
+  assert.equal(existsSync(left + ".pendente"), false);
+});
+
+test("limpar o staging não apaga através de um link", (t) => {
+  const h = unstamped(t);
+  const mine = join(h.home, "fora", "Meu-Projeto-" + deadPid(), "f.txt");
+  write(mine, "x");
+  mkdirSync(join(h.home, "canvas-sync"), { recursive: true });
+  symlinkSync(join(h.home, "fora"), join(h.home, "canvas-sync", "staging"), "junction");
+  visible(t, () => syncCanvases(h.home));
+  assert.equal(existsSync(mine), true);
+});
+
+test("extensions \"./\" no manifesto espelha a pasta do plugin, não extensions/ inteira", (t) => {
+  const h = unstamped(t);
+  const other = join(h.home, "extensions", "outro", "f.txt");
+  write(other, "x");
+  write(join(h.source, "plugin.json"), JSON.stringify({ name: "demo", version: "1.0.0", extensions: ["./"] }));
+  const { result } = visible(t, () => syncCanvases(h.home));
+  assert.deepEqual(result.adopted, ["demo"]);
+  assert.equal(text(other), "x");
+});
+
+test("extensions que sai da pasta do plugin é recusado", (t) => {
+  const h = unstamped(t);
+  write(join(h.source, "plugin.json"), JSON.stringify({ name: "demo", version: "1.0.0", extensions: [".."] }));
+  const { result } = visible(t, () => syncCanvases(h.home));
+  assert.deepEqual(result.items.map((i) => i.status), ["bad-manifest"]);
+  assert.equal(text(h.target, "minhas-notas.txt"), "notas");
+  assert.deepEqual(h.backups(), []);
+});
+
+test("adoção que não consegue devolver a pasta diz onde o conteúdo está", (t) => {
+  const h = unstamped(t);
+  const { messages } = failing(t, h, "renameSync", (real, from, to) => {
+    if (to === h.target) throw noSpace();
+    return real(from, to);
+  });
+  const [kept] = h.backups().filter((p) => !p.endsWith(".pendente"));
+  assert.equal(text(kept, "minhas-notas.txt"), "notas");
+  assert.doesNotMatch(messages[0], /ficou como estava/);
+  assert.ok(messages[0].includes(kept), messages[0]);
+});
+
+test("copiar para o staging não apaga nem escreve através de um link", (t) => {
+  const h = unstamped(t);
+  const mine = join(h.home, "fora", "demo-" + process.pid, "f.txt");
+  write(mine, "x");
+  mkdirSync(join(h.home, "canvas-sync"), { recursive: true });
+  symlinkSync(join(h.home, "fora"), join(h.home, "canvas-sync", "staging"), "junction");
+  const { messages } = visible(t, () => syncCanvases(h.home));
+  assert.equal(existsSync(mine), true);
+  assert.deepEqual(readdirSync(join(h.home, "fora")), ["demo-" + process.pid]);
+  assert.match(messages[0], /não instalei demo .*staging é um link/);
 });

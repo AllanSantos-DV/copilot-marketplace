@@ -30,11 +30,27 @@
 - [x] **Adoção e atualização de espelho apagavam conteúdo do usuário sem backup.** Na adoção, a pasta sem
   carimbo vai para `backups/canvas-mirrors/` antes de o espelho entrar, e fica como está se não puder ser
   movida. Na atualização, o que foi alterado ou criado no espelho é copiado para lá antes; se a cópia falhar,
-  o espelho não é atualizado, e uma falha no meio devolve tudo ao lugar. Link ou junction não é atravessado.
+  o espelho não é atualizado, e uma falha no meio devolve tudo ao lugar (o que não voltar é nomeado no aviso). Link ou junction não é atravessado.
   A sessão avisa em todos os casos, inclusive o de uma passada interrompida. Teste:
   `tests/canvas-sync-backup.test.mjs`.
 
+## Próxima versão (decidido)
+
+**Listar e restaurar os backups do canvas-sync** (decidido em 28/12; aditivo, fica fora da versão 0.7.0).
+Hoje o conteúdo guardado fica em `~/.copilot/backups/canvas-mirrors/<plugin>-<data>-<pid>/` e a sessão mostra
+o caminho uma vez; quem quer de volta copia os arquivos à mão. A versão seguinte lista os backups, com um
+manifesto do que cada um guarda, e restaura um deles sem sobrescrever o que já está no destino.
+
 ## Fora deste repositório
+
+`modo-auto`, `boot.mjs` (`pruneMirror`): a cada sessão apaga sem backup o que está fora da lista de runtime em
+`extensions/modo-auto`, sem olhar carimbo, `.canvas-sync-ignore` nem link. Um clone ligado ali por junction perde
+`.git` e testes (reproduzido em HOME temporário). Correção na origem.
+
+Sem backup também: os instaladores de agente (`modo-auto`, `src/adapters/agentInstall/installAgents.mjs`; e
+`visual-explainer`, `boot.mjs`, `installAgent`) sobrescrevem o agente que o usuário editou; a troca do motor em
+`modo-auto`, `embed-house/provision.mjs`, apaga a pasta atual antes de renomear a nova; e a poda do
+`copilot-mobile`, `bootstrap.mjs`, apaga quando não consegue mover para a quarentena.
 
 `copilot-voice/publish.ps1` não roda `docs/build.mjs` antes do `gate mark` (linha ~123). A correção
 é no repo `copilot-voice`; repassada ao orquestrador. Com o `check` acima, rodá-lo antes do push pega a vitrine velha; o `pre-push` confere só o marcador.

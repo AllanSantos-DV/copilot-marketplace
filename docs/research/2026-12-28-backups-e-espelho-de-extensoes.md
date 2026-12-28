@@ -64,12 +64,42 @@ Quando um espelho sai:
 - Adoção: a pasta sem carimbo vai inteira, por `rename`, para `backups/canvas-mirrors/`; o espelho é montado
   fora de `extensions/` e entra pronto.
 - Atualização: cada arquivo que sai do espelho é movido antes de ser olhado e só é apagado se era o que o
-  `canvas-sync` gravou. Uma falha no meio devolve tudo ao lugar.
+  `canvas-sync` gravou. Uma falha no meio devolve tudo ao lugar; o que não voltar é nomeado no aviso, com a
+  pasta onde está o conteúdo anterior.
 - Link ou junction dentro do espelho, ou no lugar dele, não é atravessado: fica como está e a sessão avisa.
 - Uma trava por espelho impede dois boots de mexer nele ao mesmo tempo. Uma passada morta no meio deixa uma
   marca, e a seguinte diz onde o conteúdo ficou.
 - Carimbo anterior à 0.7.0 não lista os arquivos: na primeira atualização, o que mudou vai para backups e o
   aviso diz que não dá para saber o que o usuário alterou.
+
+## Revisão do commit que move, reverte e remove
+
+Uma rodada, somente leitura, sobre `552c49a..e3e2de7`, com reprodução em HOME temporário. Cada correção tem teste
+em `tests/canvas-sync-backup.test.mjs` que falhou antes dela.
+
+| Achado | Perde dado | Disposição |
+|---|---|---|
+| Revert que falha ainda dizia "ficou como estava"; cópia pela metade ficava no espelho | não | corrigido, na atualização e na adoção |
+| Falha ao soltar a trava virava falha de atualização | não | corrigido |
+| `extensions` do manifesto podia apontar para `extensions/` ou para o HOME | não | corrigido: `./` é a pasta do plugin, caminho para fora dela é recusado |
+| `canvas-sync/staging` ligado: a limpeza e a cópia apagavam pastas de fora | sim | corrigido: o motor não escreve nem apaga através dele |
+| A passada apagava a trava que já era de outro processo | não | corrigido |
+| Carimbo que subiu depois do planejamento era rebaixado | não | corrigido: a guarda é refeita sob a trava |
+| Marca vazia (queda de energia) nunca era anunciada | não | corrigido |
+| Dois processos roubam a mesma trava vencida ao mesmo tempo | não demonstrado | não entra nesta versão: exige trava vencida e dois boots no mesmo instante, a movimentação é por `rename` com pasta de backup por processo, e o sistema de arquivos não oferece troca condicional para fechar a janela |
+
+Não medido: durabilidade em queda de energia (sem `fsync`), links simbólicos e pontos de montagem, troca de volume.
+
+## Escrita concorrente durante a atualização
+
+Sem teste determinístico. Pelo código:
+
+- Arquivo recriado no caminho entre a saída do anterior e a cópia: a cópia falha (`COPYFILE_EXCL`), o arquivo novo
+  fica no espelho, o anterior fica em `backups/canvas-mirrors/<plugin>-<data>-<pid>/` e o aviso nomeia os dois.
+- Gravado depois da cópia: fica no espelho, e a atualização seguinte o guarda por diferir da origem.
+- Programa que mantém o arquivo aberto e grava depois que ele saiu do espelho: a escrita acompanha o arquivo até
+  backups. Se cair entre a conferência do hash e a remoção do que era do `canvas-sync`, essa escrita se perde. É a
+  janela de perda conhecida.
 
 ## Reativação e linha visível em perfil limpo
 

@@ -258,8 +258,13 @@ export function planSync(home) {
         const extDirs = extensionDirsFor(pj);
         if (extDirs.length === 0) { plan.push({ name, status: "not-canvas" }); continue; }
         for (const rel of extDirs) {
-            const srcDir = rel === "." ? pdir : join(pdir, rel);
-            const targetName = rel === "." ? name : basename(rel);
+            const inside = relative(pdir, join(pdir, rel));
+            if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+                plan.push({ name, status: "bad-manifest" });
+                continue;
+            }
+            const srcDir = inside ? join(pdir, rel) : pdir;
+            const targetName = inside ? basename(srcDir) : name;
             if (!existsSync(join(srcDir, "extension.mjs"))) {
                 plan.push({ name: targetName, status: "no-extension-mjs", srcDir });
                 continue;
@@ -321,6 +326,7 @@ function markPending(backup) {
 const clearPending = (backup) => rmSync(`${backup}.pendente`, { force: true });
 
 function alive(pid) {
+    if (!(pid > 0)) return false;
     try { process.kill(pid, 0); return true; }
     catch (e) { return e.code === "EPERM"; }
 }
@@ -344,7 +350,7 @@ function interruptedBackups(home) {
 /** Remove cópias de origem que um boot morto deixou em staging. */
 function sweepStaging(home) {
     const root = join(home, "canvas-sync", "staging");
-    if (!existsSync(root)) return;
+    if (!existsSync(root) || isLink(root)) return;
     for (const name of readdirSync(root)) {
         if (!alive(Number(name.slice(name.lastIndexOf("-") + 1)))) rmSync(join(root, name), { recursive: true, force: true });
     }
@@ -362,6 +368,12 @@ function lockHeld(lock) {
     }
 }
 
+/** Solta a trava se ela ainda for desta passada. A que ficar para trás vence sozinha. */
+function releaseLock(lock, mine) {
+    try { if (readFileSync(lock, "utf8") === mine) rmSync(lock, { force: true }); }
+    catch {}
+}
+
 /**
  * Roda `work` com a trava do espelho `name`, para dois boots não mexerem nele ao mesmo tempo.
  * @returns o resultado de `work`, ou `null` quando outro processo está com a trava.
@@ -369,8 +381,9 @@ function lockHeld(lock) {
 function withLock(home, name, work) {
     const lock = join(home, "canvas-sync", "locks", `${name}.lock`);
     mkdirSync(dirname(lock), { recursive: true });
+    const mine = JSON.stringify({ pid: process.pid, at: Date.now() });
     const take = () => {
-        try { writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx" }); return true; }
+        try { writeFileSync(lock, mine, { flag: "wx" }); return true; }
         catch (e) { if (e.code !== "EEXIST") throw e; return false; }
     };
     if (!take()) {
@@ -379,7 +392,7 @@ function withLock(home, name, work) {
         if (!take()) return null;
     }
     try { return work(); }
-    finally { rmSync(lock, { force: true }); }
+    finally { releaseLock(lock, mine); }
 }
 
 /** `true` para link simbólico ou junction, sem segui-lo. */
@@ -398,6 +411,7 @@ function placeMirror(home, item, stampText) {
     const { srcDir, target } = item;
     const staged = join(home, "canvas-sync", "staging", `${basename(target)}-${process.pid}`);
     const taken = () => existsSync(join(target, STAMP));
+    if (isLink(dirname(staged))) throw new Error("canvas-sync/staging é um link, e o canvas-sync não escreve através dele");
     try {
         rmSync(staged, { recursive: true, force: true });
         copyDir(srcDir, staged);
@@ -416,12 +430,17 @@ function placeMirror(home, item, stampText) {
         try { renameSync(staged, target); }
         catch (e) {
             if (taken()) return { applied: false, backup };
-            if (backup && !existsSync(target)) { renameSync(backup.to, target); clearPending(backup.to); }
+            if (backup) {
+                try { if (!existsSync(target)) renameSync(backup.to, target); } catch {}
+                if (existsSync(backup.to)) e.stuck = { files: [basename(target)], to: backup.to };
+                else clearPending(backup.to);
+            }
             throw e;
         }
         return { applied: true, backup };
     } finally {
-        rmSync(staged, { recursive: true, force: true });
+        // A leftover staged copy is swept by a later pass; it must not turn an applied mirror into a failure.
+        try { rmSync(staged, { recursive: true, force: true }); } catch {}
     }
 }
 
@@ -487,13 +506,35 @@ function isOurs(file, hash) {
  * devolve tudo ao lugar. Carimbo e pastas de `SKIP_ENTRIES` não são conteúdo da origem e ficam.
  * @returns {{applied: boolean, backup: {to: string, files: string[], unverified: boolean}|null, removed: string[]}}
  */
+/** Desfaz uma atualização que falhou e devolve os caminhos que não voltaram a ser como eram. */
+function revertUpdate({ target, srcDir, aside, created, moved, stampPath, oldStamp }) {
+    const stuck = new Set();
+    const attempt = (path, step) => { try { step(); } catch { stuck.add(path); } };
+    for (const path of created) {
+        attempt(path, () => {
+            if (isOurs(join(target, path), sha256File(join(srcDir, path)))) rmSync(join(target, path), { force: true });
+        });
+    }
+    for (const path of moved) {
+        attempt(path, () => {
+            if (existsSync(join(target, path))) { stuck.add(path); return; }
+            mkdirSync(dirname(join(target, path)), { recursive: true });
+            renameSync(join(aside, path), join(target, path));
+        });
+    }
+    attempt(STAMP, () => { if (!readFileSync(stampPath).equals(oldStamp)) writeFileSync(stampPath, oldStamp); });
+    return [...stuck].sort();
+}
+
 function updateMirror(home, item, stampText) {
     const { srcDir, target } = item;
     const stampPath = join(target, STAMP);
     const oldStamp = readFileSync(stampPath);
     let previous = {};
     try { previous = JSON.parse(oldStamp.toString("utf8")); } catch {}
-    if (item.action === "update" && previous.version === item.version && previous.source === srcDir) {
+    const current = previous.version ? String(previous.version) : null;
+    const settled = current === item.version && previous.source === srcDir;
+    if (item.action === "update" && (settled || !guardDowngrade(current, item.version).allow)) {
         return { applied: false, backup: null, removed: [] };
     }
 
@@ -527,21 +568,20 @@ function updateMirror(home, item, stampText) {
         for (const path of changed) {
             if (there.has(path)) moveOut(path);
             mkdirSync(dirname(join(target, path)), { recursive: true });
-            copyFileSync(join(srcDir, path), join(target, path), constants.COPYFILE_EXCL);
+            try { copyFileSync(join(srcDir, path), join(target, path), constants.COPYFILE_EXCL); }
+            catch (e) {
+                // EEXIST means the file there is someone else's; any other failure may leave ours half written.
+                if (e.code !== "EEXIST") rmSync(join(target, path), { force: true });
+                throw e;
+            }
             created.push(path);
         }
         writeFileSync(stampPath, stampText);
     } catch (e) {
-        for (const path of created) {
-            if (isOurs(join(target, path), sha256File(join(srcDir, path)))) rmSync(join(target, path), { force: true });
-        }
-        for (const path of moved) {
-            if (existsSync(join(target, path))) continue;
-            mkdirSync(dirname(join(target, path)), { recursive: true });
-            renameSync(join(aside, path), join(target, path));
-        }
-        writeFileSync(stampPath, oldStamp);
-        discardAside([...orphans, ...changed]);
+        const stuck = revertUpdate({ target, srcDir, aside, created, moved, stampPath, oldStamp });
+        // A marker that stays behind only gets the backup announced again.
+        try { discardAside([...orphans, ...changed]); } catch {}
+        if (stuck.length) e.stuck = { files: stuck, to: existsSync(aside) ? aside : null };
         throw e;
     }
 
@@ -657,7 +697,7 @@ export function syncCanvases(home, opts = {}) {
             result.mirrored.push(item.name);
             if (item.action === "adopt") result.adopted.push(item.name);
         } catch (e) {
-            const failure = { name: item.name, error: String(e?.message || e) };
+            const failure = { name: item.name, error: String(e?.message || e), ...(e?.stuck ? { stuck: e.stuck } : {}) };
             result.errors.push(failure);
             notApplied.push({ ...failure, verb: fresh ? "instalei" : "atualizei" });
         }
@@ -668,8 +708,10 @@ export function syncCanvases(home, opts = {}) {
     if (!opts.dryRun) {
         emitBackupAlert(result.backedUp, notApplied, result.interrupted);
         emitRetireAlert(retired, errors);
-        for (const backup of [...result.interrupted, ...result.backedUp.map((b) => b.to), ...retired.map((r) => r.to)]) {
-            if (backup) clearPending(backup);
+        const announced = [...result.interrupted, ...result.backedUp.map((b) => b.to), ...retired.map((r) => r.to), ...notApplied.map((f) => f.stuck?.to)];
+        for (const backup of announced) {
+            // A marker that cannot be removed only gets the backup announced again.
+            try { if (backup) clearPending(backup); } catch {}
         }
     }
     return result;
@@ -693,7 +735,11 @@ export function emitBackupAlert(backedUp = [], failures = [], interrupted = []) 
         else if (b.unverified) parts.push(`${b.name} atualizado; o carimbo antigo não diz o que foi alterado, então os arquivos que mudaram (${b.files.join(", ")}) foram guardados em ${b.to}.`);
         else parts.push(`${b.name} atualizado; o que foi alterado no espelho (${b.files.join(", ")}) está em ${b.to}.`);
     }
-    for (const f of failures) parts.push(`não ${f.verb} ${f.name} (${f.error}); a pasta ficou como estava.`);
+    for (const f of failures) {
+        if (!f.stuck) { parts.push(`não ${f.verb} ${f.name} (${f.error}); a pasta ficou como estava.`); continue; }
+        const where = f.stuck.to ? `; o conteúdo anterior está em ${f.stuck.to}` : "";
+        parts.push(`não ${f.verb} ${f.name} (${f.error}) e não consegui desfazer tudo: ${f.stuck.files.join(", ")} não voltou ao que era${where}.`);
+    }
     if (!parts.length) return;
     const msg = `\u26A0\uFE0F canvas-sync: ${parts.join(" ")}`;
     try { process.stdout.write(JSON.stringify({ type: "progress", message: msg }) + "\n"); } catch {}
