@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync, symlinkSync, lstatSync } from "node:fs";
+import fs, { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, chmodSync, symlinkSync, lstatSync, utimesSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -462,4 +462,40 @@ test("copiar para o staging não apaga nem escreve através de um link", (t) => 
   assert.equal(existsSync(mine), true);
   assert.deepEqual(readdirSync(join(h.home, "fora")), ["demo-" + process.pid]);
   assert.match(messages[0], /não instalei demo .*staging é um link/);
+});
+
+/** Liga `link` (relativo ao home) a uma pasta de fora que já tem `files`, com mais de uma hora. */
+function linkedOutside(h, link, files) {
+  const dir = join(h.home, "fora");
+  const old = new Date(Date.now() - 3_600_000);
+  for (const file of files) {
+    write(join(dir, file), "x");
+    utimesSync(join(dir, file), old, old);
+  }
+  mkdirSync(dirname(join(h.home, link)), { recursive: true });
+  symlinkSync(dir, join(h.home, link), "junction");
+  return () => files.filter((file) => !existsSync(join(dir, file)));
+}
+
+for (const [link, files] of [
+  ["canvas-sync", ["staging/Meu-Projeto-" + deadPid() + "/f.txt", "staging/demo-" + process.pid + "/f.txt", "locks/demo.lock"]],
+  ["canvas-sync/locks", ["demo.lock"]],
+]) {
+  test(`com ${link} ligado, o motor não apaga nada de fora`, (t) => {
+    const h = unstamped(t);
+    const missing = linkedOutside(h, link, files);
+    const { messages } = visible(t, () => syncCanvases(h.home));
+    assert.deepEqual(missing(), []);
+    assert.equal(text(h.target, "minhas-notas.txt"), "notas");
+    assert.ok(messages[0].includes(`${link} é um link`), messages[0]);
+  });
+}
+
+test("falha ao preparar extensions/ depois de mover a pasta a devolve", (t) => {
+  const h = unstamped(t);
+  failing(t, h, "mkdirSync", (real, path, options) => {
+    if (path === dirname(h.target)) throw noSpace();
+    return real(path, options);
+  });
+  assertUntouched(h);
 });

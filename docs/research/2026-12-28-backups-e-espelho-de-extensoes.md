@@ -83,10 +83,14 @@ em `tests/canvas-sync-backup.test.mjs` que falhou antes dela.
 | Falha ao soltar a trava virava falha de atualização | não | corrigido |
 | `extensions` do manifesto podia apontar para `extensions/` ou para o HOME | não | corrigido: `./` é a pasta do plugin, caminho para fora dela é recusado |
 | `canvas-sync/staging` ligado: a limpeza e a cópia apagavam pastas de fora | sim | corrigido: o motor não escreve nem apaga através dele |
+| O mesmo com `canvas-sync` ou `canvas-sync/locks` ligado (conferência da correção acima) | sim | corrigido: com qualquer das três ligada, o motor não limpa, não trava e não espelha, e a sessão avisa |
+| Falha ao preparar `extensions/` depois de mover a pasta a deixava em backups | não | corrigido: a pasta é devolvida |
 | A passada apagava a trava que já era de outro processo | não | corrigido |
 | Carimbo que subiu depois do planejamento era rebaixado | não | corrigido: a guarda é refeita sob a trava |
 | Marca vazia (queda de energia) nunca era anunciada | não | corrigido |
 | Dois processos roubam a mesma trava vencida ao mesmo tempo | não demonstrado | não entra nesta versão: exige trava vencida e dois boots no mesmo instante, a movimentação é por `rename` com pasta de backup por processo, e o sistema de arquivos não oferece troca condicional para fechar a janela |
+
+Aceito: um link criado entre a conferência e a escrita passa; exige outro processo local agindo nesse instante.
 
 Não medido: durabilidade em queda de energia (sem `fsync`), links simbólicos e pontos de montagem, troca de volume.
 

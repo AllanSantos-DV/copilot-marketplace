@@ -347,10 +347,15 @@ function interruptedBackups(home) {
     return out;
 }
 
+/** A primeira pasta de trabalho do motor que é um link, relativa a `home`, ou `undefined`. */
+function linkedWorkDir(home) {
+    return ["canvas-sync", "canvas-sync/staging", "canvas-sync/locks"].find((dir) => isLink(join(home, dir)));
+}
+
 /** Remove cópias de origem que um boot morto deixou em staging. */
 function sweepStaging(home) {
     const root = join(home, "canvas-sync", "staging");
-    if (!existsSync(root) || isLink(root)) return;
+    if (!existsSync(root) || linkedWorkDir(home)) return;
     for (const name of readdirSync(root)) {
         if (!alive(Number(name.slice(name.lastIndexOf("-") + 1)))) rmSync(join(root, name), { recursive: true, force: true });
     }
@@ -379,6 +384,8 @@ function releaseLock(lock, mine) {
  * @returns o resultado de `work`, ou `null` quando outro processo está com a trava.
  */
 function withLock(home, name, work) {
+    const linked = linkedWorkDir(home);
+    if (linked) throw new Error(`${linked} é um link, e o canvas-sync não escreve através dele`);
     const lock = join(home, "canvas-sync", "locks", `${name}.lock`);
     mkdirSync(dirname(lock), { recursive: true });
     const mine = JSON.stringify({ pid: process.pid, at: Date.now() });
@@ -411,7 +418,6 @@ function placeMirror(home, item, stampText) {
     const { srcDir, target } = item;
     const staged = join(home, "canvas-sync", "staging", `${basename(target)}-${process.pid}`);
     const taken = () => existsSync(join(target, STAMP));
-    if (isLink(dirname(staged))) throw new Error("canvas-sync/staging é um link, e o canvas-sync não escreve através dele");
     try {
         rmSync(staged, { recursive: true, force: true });
         copyDir(srcDir, staged);
@@ -426,9 +432,10 @@ function placeMirror(home, item, stampText) {
             catch (e) { clearPending(aside); if (e.code !== "ENOENT") throw e; }
         }
 
-        mkdirSync(dirname(target), { recursive: true });
-        try { renameSync(staged, target); }
-        catch (e) {
+        try {
+            mkdirSync(dirname(target), { recursive: true });
+            renameSync(staged, target);
+        } catch (e) {
             if (taken()) return { applied: false, backup };
             if (backup) {
                 try { if (!existsSync(target)) renameSync(backup.to, target); } catch {}
